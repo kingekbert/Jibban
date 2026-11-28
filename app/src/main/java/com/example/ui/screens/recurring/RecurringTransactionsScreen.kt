@@ -42,8 +42,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -54,7 +56,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,6 +90,7 @@ fun RecurringTransactionsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
     var itemToDelete by remember { mutableStateOf<RecurringWithDetails?>(null) }
     var itemToExecute by remember { mutableStateOf<RecurringWithDetails?>(null) }
     var isExecutingNow by remember { mutableStateOf(false) }
@@ -355,8 +360,20 @@ fun RecurringTransactionsScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.delete(item)
+                        val deletedItem = item
+                        viewModel.delete(deletedItem)
                         itemToDelete = null
+                        coroutineScope.launch {
+                            snackbarHostState.currentSnackbarData?.dismiss()
+                            val result = snackbarHostState.showSnackbar(
+                                message = "«${deletedItem.recurring.title}» حذف شد",
+                                actionLabel = "واگرد",
+                                duration = SnackbarDuration.Long
+                            )
+                            if (result == SnackbarResult.ActionPerformed) {
+                                viewModel.restore(deletedItem)
+                            }
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ExpenseColor)
                 ) {

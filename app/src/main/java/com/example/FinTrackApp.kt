@@ -20,6 +20,8 @@ class FinTrackApp : Application() {
         appModule = AppModule(this)
         com.example.util.SmsScanNotificationHelper.ensureChannel(this)
         com.example.util.SmsScanScheduler.syncSchedule(this)
+        com.example.util.ReminderNotificationHelper.ensureChannel(this)
+        com.example.util.FinancialReminderScheduler.syncSchedule(this)
 
         // Observe whole-process foreground/background lifecycle for App Lock
         ProcessLifecycleOwner.get().lifecycle.addObserver(

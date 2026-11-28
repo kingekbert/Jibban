@@ -143,10 +143,21 @@ class RecurringTransactionsViewModel(
         viewModelScope.launch {
             try {
                 recurringRepository.delete(item.recurring)
-                _successMessage.value = "مورد انتخابی با موفقیت حذف شد"
             } catch (e: Exception) {
                 android.util.Log.e("RecurringVM", "Failed to delete item ${item.recurring.id}", e)
                 _errorMessage.value = "خطا در حذف مورد"
+            }
+        }
+    }
+
+    fun restore(item: RecurringWithDetails) {
+        viewModelScope.launch {
+            try {
+                recurringRepository.insert(item.recurring)
+                _successMessage.value = "«${item.recurring.title}» با موفقیت بازگردانده شد"
+            } catch (e: Exception) {
+                android.util.Log.e("RecurringVM", "Failed to restore item ${item.recurring.id}", e)
+                _errorMessage.value = "خطا در بازگردانی مورد"
             }
         }
     }

@@ -67,6 +67,7 @@ import java.util.Locale
 @Composable
 fun FinancialInsightCard(
     insight: FinancialInsight?,
+    isBalanceHidden: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (insight == null || (insight.currentMonthExpense == 0L && insight.lastMonthExpense == 0L)) return
@@ -167,7 +168,7 @@ fun FinancialInsightCard(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = AmountFormatter.format(insight.dailyAverageExpenseThisMonth),
+                            text = if (isBalanceHidden) "••••••" else AmountFormatter.format(insight.dailyAverageExpenseThisMonth),
                             style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -209,6 +210,7 @@ fun CategoryBudgetSection(
     budgetList: List<CategoryBudgetProgress>,
     allCategories: List<CategoryEntity>,
     onSetBudgetClick: (CategoryEntity) -> Unit,
+    isBalanceHidden: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val expenseTint = MaterialTheme.expenseColor
@@ -308,7 +310,7 @@ fun CategoryBudgetSection(
                             }
 
                             Text(
-                                text = "${AmountFormatter.format(item.spentThisMonth)} از ${AmountFormatter.format(item.budget)}",
+                                text = if (isBalanceHidden) "••••••" else "${AmountFormatter.format(item.spentThisMonth)} از ${AmountFormatter.format(item.budget)}",
                                 style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -339,7 +341,7 @@ fun CategoryBudgetSection(
                                 )
                             } else {
                                 Text(
-                                    text = "باقیمانده: ${AmountFormatter.format(item.remaining)}",
+                                    text = if (isBalanceHidden) "باقیمانده: ••••••" else "باقیمانده: ${AmountFormatter.format(item.remaining)}",
                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                     color = incomeTint,
                                     fontWeight = FontWeight.SemiBold

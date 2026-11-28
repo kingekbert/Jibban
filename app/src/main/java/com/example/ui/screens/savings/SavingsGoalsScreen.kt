@@ -47,8 +47,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -57,7 +59,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,8 +95,9 @@ fun SavingsGoalsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
     var activeGoalForAction by remember { mutableStateOf<Pair<SavingsGoalWithDetails, GoalActionType>?>(null) }
-    var goalToDelete by remember { mutableStateOf<SavingsGoalEntity?>(null) }
+    var goalToDelete by remember { mutableStateOf<SavingsGoalWithDetails?>(null) }
 
     LaunchedEffect(state.successMessage) {
         state.successMessage?.let {
@@ -246,7 +251,7 @@ fun SavingsGoalsScreen(
                         onEdit = { onNavigateToEdit(item.goal.id) },
                         onDeposit = { activeGoalForAction = Pair(item, GoalActionType.DEPOSIT) },
                         onWithdraw = { activeGoalForAction = Pair(item, GoalActionType.WITHDRAW) },
-                        onDelete = { goalToDelete = item.goal },
+                        onDelete = { goalToDelete = item },
                         modifier = Modifier.animateItem(
                             fadeInSpec = tween(220),
                             fadeOutSpec = tween(180),
@@ -278,16 +283,28 @@ fun SavingsGoalsScreen(
     }
 
     // Delete Confirmation Dialog
-    goalToDelete?.let { goal ->
+    goalToDelete?.let { item ->
         AlertDialog(
             onDismissRequest = { goalToDelete = null },
             title = { Text("حذف هدف پس‌انداز", fontWeight = FontWeight.Bold) },
-            text = { Text("آیا از حذف «${goal.title}» مطمئن هستید؟") },
+            text = { Text("آیا از حذف «${item.goal.title}» مطمئن هستید؟") },
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.delete(goal)
+                        val deletedItem = item
+                        viewModel.delete(deletedItem.goal)
                         goalToDelete = null
+                        coroutineScope.launch {
+                            snackbarHostState.currentSnackbarData?.dismiss()
+                            val result = snackbarHostState.showSnackbar(
+                                message = "هدف پس‌انداز «${deletedItem.goal.title}» حذف شد",
+                                actionLabel = "واگرد",
+                                duration = SnackbarDuration.Long
+                            )
+                            if (result == SnackbarResult.ActionPerformed) {
+                                viewModel.restore(deletedItem)
+                            }
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.expenseColor)
                 ) {

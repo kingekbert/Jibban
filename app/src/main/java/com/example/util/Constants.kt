@@ -21,10 +21,16 @@ object Constants {
     const val KEY_NOTIFIED_SMS_HASHES = "key_notified_sms_hashes"
     const val KEY_BALANCE_HIDDEN = "key_balance_hidden"
     const val KEY_SMS_SCAN_DAYS = "key_sms_scan_days"
+    const val KEY_LAST_AUTO_BACKUP_TIME = "key_last_auto_backup_time"
+    const val KEY_FINANCIAL_REMINDERS_ENABLED = "key_financial_reminders_enabled"
+    const val KEY_REMINDER_DAYS_BEFORE = "key_reminder_days_before"
+    const val KEY_NOTIFIED_REMINDERS_DAY = "key_notified_reminders_day"
+    const val KEY_NOTIFIED_REMINDER_KEYS = "key_notified_reminder_keys"
 
     // Default Values
     const val DEFAULT_ACCOUNT_ID = 1L
     const val DEFAULT_LOCK_GRACE_MS = 30_000L
     const val DEFAULT_PERIODIC_SMS_SCAN_HOURS = 2
     const val DEFAULT_SMS_SCAN_DAYS = 30
+    const val DEFAULT_REMINDER_DAYS_BEFORE = 3
 }

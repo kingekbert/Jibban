@@ -75,7 +75,8 @@ import kotlin.math.hypot
 fun ReportSummaryCard(
     totalIncome: Long,
     totalExpense: Long,
-    netBalance: Long
+    netBalance: Long,
+    isBalanceHidden: Boolean = false
 ) {
     val incomeTint = MaterialTheme.incomeColor
     val expenseTint = MaterialTheme.expenseColor
@@ -105,7 +106,7 @@ fun ReportSummaryCard(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     AutoShrinkSingleLineAmountText(
-                        text = AmountFormatter.format(animatedIncome),
+                        text = if (isBalanceHidden) "••••••" else AmountFormatter.format(animatedIncome),
                         baseStyle = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                         color = incomeTint,
                         textAlign = TextAlign.Start
@@ -123,7 +124,7 @@ fun ReportSummaryCard(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     AutoShrinkSingleLineAmountText(
-                        text = AmountFormatter.format(animatedExpense),
+                        text = if (isBalanceHidden) "••••••" else AmountFormatter.format(animatedExpense),
                         baseStyle = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                         color = expenseTint,
                         textAlign = TextAlign.End
@@ -149,7 +150,7 @@ fun ReportSummaryCard(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 AutoShrinkSingleLineAmountText(
-                    text = AmountFormatter.format(animatedNet),
+                    text = if (isBalanceHidden) "••••••" else AmountFormatter.format(animatedNet),
                     baseStyle = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
                     color = if (netBalance >= 0) incomeTint else expenseTint,
                     textAlign = TextAlign.End
@@ -202,6 +203,7 @@ fun DonutChart(
     categorySummaries: List<CategorySummary>,
     totalAmount: Long,
     isExpense: Boolean,
+    isBalanceHidden: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val baseStrokeWidth = 24.dp
@@ -340,7 +342,7 @@ fun DonutChart(
                         textAlign = TextAlign.Center
                     )
                     AutoShrinkSingleLineAmountText(
-                        text = AmountFormatter.format(active.totalAmount, includeCurrency = false),
+                        text = if (isBalanceHidden) "••••••" else AmountFormatter.format(active.totalAmount, includeCurrency = false),
                         baseStyle = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.onSurface,
                         minFontSize = 9.5.sp
@@ -361,18 +363,20 @@ fun DonutChart(
                         softWrap = false
                     )
                     AutoShrinkSingleLineAmountText(
-                        text = AmountFormatter.format(animatedTotal, includeCurrency = false),
+                        text = if (isBalanceHidden) "••••••" else AmountFormatter.format(animatedTotal, includeCurrency = false),
                         baseStyle = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                         color = if (isExpense) expenseTint else incomeTint,
                         minFontSize = 9.5.sp
                     )
-                    Text(
-                        text = "ریال",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    if (!isBalanceHidden) {
+                        Text(
+                            text = "ریال",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
@@ -435,6 +439,7 @@ fun ChartLegend(
 @Composable
 fun MonthlyTrendCard(
     monthlyTrends: List<MonthlyTrend>,
+    isBalanceHidden: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (monthlyTrends.isEmpty()) return
@@ -547,13 +552,13 @@ fun MonthlyTrendCard(
                             )
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    text = "درآمد: ${AmountFormatter.format(trend.income)}",
+                                    text = "درآمد: ${if (isBalanceHidden) "••••••" else AmountFormatter.format(trend.income)}",
                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                     color = incomeTint,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "هزینه: ${AmountFormatter.format(trend.expense)}",
+                                    text = "هزینه: ${if (isBalanceHidden) "••••••" else AmountFormatter.format(trend.expense)}",
                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                     color = expenseTint,
                                     fontWeight = FontWeight.SemiBold
@@ -673,6 +678,7 @@ fun MonthlyTrendCard(
 fun CategorySummaryItem(
     summary: CategorySummary,
     onClick: () -> Unit = {},
+    isBalanceHidden: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val categoryColor = Color(summary.category.color)
@@ -726,7 +732,7 @@ fun CategorySummaryItem(
 
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = AmountFormatter.format(summary.totalAmount),
+                        text = if (isBalanceHidden) "••••••" else AmountFormatter.format(summary.totalAmount),
                         style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,

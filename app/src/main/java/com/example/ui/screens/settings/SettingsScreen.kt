@@ -203,6 +203,17 @@ fun SettingsScreen(
         }
     }
 
+    // Notification permission launcher for financial due-date reminders (Android 13+)
+    val remindersNotificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.setFinancialRemindersEnabled(context, true)
+        } else {
+            showMessage("برای ارسال یادآور چک‌ها و اقساط، مجوز نمایش اعلان لازم است.")
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -281,6 +292,28 @@ fun SettingsScreen(
                 )
             }
 
+            // Cheque & Recurring Installment Reminders Card
+            item {
+                FinancialRemindersCard(
+                    isEnabled = state.isFinancialRemindersEnabled,
+                    daysBefore = state.reminderDaysBefore,
+                    onToggleEnabled = { targetEnabled ->
+                        if (!targetEnabled) {
+                            viewModel.setFinancialRemindersEnabled(context, false)
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            remindersNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            viewModel.setFinancialRemindersEnabled(context, true)
+                        }
+                    },
+                    onSelectDaysBefore = { days ->
+                        viewModel.setReminderDaysBefore(context, days)
+                    }
+                )
+            }
+
             // Security & App Lock Card
             item {
                 val hostActivity = remember(context) { context.findFragmentActivity() }
@@ -339,7 +372,10 @@ fun SettingsScreen(
                     lastBackupFormatted = state.lastBackupTimeFormatted,
                     isLoading = state.isLoading,
                     onExportBackup = { showExportOptionsDialog = true },
-                    onImportBackup = { showRestoreOptionsDialog = true }
+                    onImportBackup = { showRestoreOptionsDialog = true },
+                    hasAutoBackup = state.hasAutoBackup,
+                    lastAutoBackupFormatted = state.lastAutoBackupFormatted,
+                    onRollbackAutoBackup = { viewModel.requestRollbackAutoBackup() }
                 )
             }
 
@@ -490,6 +526,14 @@ fun SettingsScreen(
         RestoreConfirmWarningDialog(
             onConfirm = { viewModel.confirmRestore() },
             onDismiss = { viewModel.dismissRestoreDialog() }
+        )
+    }
+
+    if (state.showRollbackAutoBackupDialog) {
+        RollbackAutoBackupConfirmDialog(
+            autoBackupDateFormatted = state.lastAutoBackupFormatted,
+            onConfirm = { viewModel.confirmRollbackAutoBackup() },
+            onDismiss = { viewModel.dismissRollbackAutoBackupDialog() }
         )
     }
 }

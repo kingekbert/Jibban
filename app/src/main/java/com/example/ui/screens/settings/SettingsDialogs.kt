@@ -500,3 +500,57 @@ internal fun RestoreConfirmWarningDialog(
         }
     )
 }
+
+@Composable
+internal fun RollbackAutoBackupConfirmDialog(
+    autoBackupDateFormatted: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.Restore,
+                contentDescription = "بازگشت به پشتیبان خودکار",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(32.dp)
+            )
+        },
+        title = {
+            Text(
+                text = "بازگشت به آخرین پشتیبان خودکار",
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        text = {
+            Text(
+                text = if (autoBackupDateFormatted.isNotBlank()) {
+                    "داده‌های فعلی برنامه با نسخه پشتیبان خودکاری که در تاریخ $autoBackupDateFormatted ذخیره شده جایگزین می‌شوند. آیا ادامه می‌دهید؟"
+                } else {
+                    "داده‌های فعلی برنامه با آخرین نسخه پشتیبان خودکار جایگزین می‌شوند. آیا ادامه می‌دهید؟"
+                },
+                style = MaterialTheme.typography.bodyMedium
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("بازگردانی", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("انصراف")
+            }
+        }
+    )
+}

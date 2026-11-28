@@ -46,4 +46,16 @@ class SettingsRepository(private val preferences: Preferences) {
     var periodicSmsScanIntervalHours: Int
         get() = preferences.periodicSmsScanIntervalHours
         set(value) { preferences.periodicSmsScanIntervalHours = value }
+
+    var lastAutoBackupTime: Long
+        get() = preferences.lastAutoBackupTime
+        set(value) { preferences.lastAutoBackupTime = value }
+
+    var isFinancialRemindersEnabled: Boolean
+        get() = preferences.isFinancialRemindersEnabled
+        set(value) { preferences.isFinancialRemindersEnabled = value }
+
+    var reminderDaysBefore: Int
+        get() = preferences.reminderDaysBefore
+        set(value) { preferences.reminderDaysBefore = value }
 }

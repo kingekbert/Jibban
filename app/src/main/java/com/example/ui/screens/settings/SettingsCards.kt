@@ -19,6 +19,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.EventAvailable
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
@@ -153,7 +155,10 @@ fun BackupRestoreCard(
     lastBackupFormatted: String,
     isLoading: Boolean,
     onExportBackup: () -> Unit,
-    onImportBackup: () -> Unit
+    onImportBackup: () -> Unit,
+    hasAutoBackup: Boolean = false,
+    lastAutoBackupFormatted: String = "",
+    onRollbackAutoBackup: () -> Unit = {}
 ) {
     AppSurfaceCard(
         modifier = Modifier.fillMaxWidth(),
@@ -231,6 +236,39 @@ fun BackupRestoreCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("بازیابی داده", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                if (hasAutoBackup) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    OutlinedButton(
+                        onClick = onRollbackAutoBackup,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_rollback_auto_backup_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.History,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(horizontalAlignment = Alignment.Start) {
+                            Text(
+                                text = "بازگشت به آخرین پشتیبان خودکار",
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (lastAutoBackupFormatted.isNotBlank()) {
+                                Text(
+                                    text = "ذخیره‌شده در $lastAutoBackupFormatted",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -471,6 +509,104 @@ fun PeriodicSmsScanCard(
                                 shape = RoundedCornerShape(10.dp),
                                 label = { Text("هر $hours ساعت".toPersianDigits()) },
                                 modifier = Modifier.testTag("periodic_sms_interval_$hours")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FinancialRemindersCard(
+    isEnabled: Boolean,
+    daysBefore: Int,
+    onToggleEnabled: (Boolean) -> Unit,
+    onSelectDaysBefore: (Int) -> Unit
+) {
+    AppSurfaceCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("financial_reminders_card"),
+        shape = RoundedCornerShape(18.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.EventAvailable,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = "یادآور چک‌ها و اقساط",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (isEnabled) {
+                                "اعلان از $daysBefore روز پیش از سررسید".toPersianDigits()
+                            } else {
+                                "ارسال اعلان پیش از سررسید چک صیادی و اقساط"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = isEnabled,
+                    onCheckedChange = onToggleEnabled,
+                    modifier = Modifier.testTag("financial_reminders_switch")
+                )
+            }
+
+            if (isEnabled) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "زمان ارسال یادآور:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val dayOptions = listOf(1, 2, 3, 5, 7)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        dayOptions.forEach { days ->
+                            FilterChip(
+                                selected = daysBefore == days,
+                                onClick = { onSelectDaysBefore(days) },
+                                shape = RoundedCornerShape(10.dp),
+                                label = { Text("$days روز قبل".toPersianDigits()) },
+                                modifier = Modifier.testTag("reminder_days_chip_$days")
                             )
                         }
                     }

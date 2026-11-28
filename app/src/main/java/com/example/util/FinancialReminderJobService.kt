@@ -1,0 +1,132 @@
+package com.example.util
+
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
+import android.content.ComponentName
+import android.content.Context
+import com.example.data.local.FinTrackDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.ZoneId
+
+class FinancialReminderJobService : JobService() {
+
+    private var reminderJob: Job? = null
+
+    override fun onStartJob(params: JobParameters?): Boolean {
+        val appContext = applicationContext
+        val prefs = Preferences(appContext)
+        if (!prefs.isFinancialRemindersEnabled) {
+            jobFinished(params, false)
+            return false
+        }
+
+        reminderJob?.cancel()
+        reminderJob = CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                FinancialReminderChecker.checkAndNotify(appContext)
+            } catch (_: Throwable) {
+                // Swallow background reminder errors cleanly
+            } finally {
+                jobFinished(params, false)
+            }
+        }
+        return true
+    }
+
+    override fun onStopJob(params: JobParameters?): Boolean {
+        reminderJob?.cancel()
+        reminderJob = null
+        return true
+    }
+}
+
+object FinancialReminderChecker {
+    private const val DAY_MS = 24L * 60L * 60L * 1000L
+
+    suspend fun checkAndNotify(context: Context) {
+        val appContext = context.applicationContext
+        val prefs = Preferences(appContext)
+        if (!prefs.isFinancialRemindersEnabled) return
+
+        val daysBefore = prefs.reminderDaysBefore
+        val cutoff = System.currentTimeMillis() + (daysBefore * DAY_MS)
+        val dayStamp = LocalDate.now(ZoneId.systemDefault()).toString()
+        val alreadyNotified = prefs.getNotifiedReminderKeysForDay(dayStamp).toMutableSet()
+
+        val db = FinTrackDatabase.getInstance(appContext)
+
+        val dueCheques = runCatching {
+            db.chequeDao().getDueBefore(cutoff).first()
+        }.getOrDefault(emptyList())
+
+        val freshCheques = dueCheques.filter { cheque ->
+            val key = "cheque_${cheque.id}_${cheque.dueDate}"
+            key !in alreadyNotified
+        }
+        if (freshCheques.isNotEmpty()) {
+            ReminderNotificationHelper.showChequeReminders(appContext, freshCheques)
+            freshCheques.forEach { alreadyNotified.add("cheque_${it.id}_${it.dueDate}") }
+        }
+
+        val dueRecurring = runCatching {
+            db.recurringDao().getDueBefore(cutoff).first()
+        }.getOrDefault(emptyList())
+
+        val freshRecurring = dueRecurring.filter { item ->
+            val key = "recurring_${item.recurring.id}_${item.recurring.nextDueDate}"
+            key !in alreadyNotified
+        }
+        if (freshRecurring.isNotEmpty()) {
+            ReminderNotificationHelper.showRecurringReminders(appContext, freshRecurring)
+            freshRecurring.forEach { alreadyNotified.add("recurring_${it.recurring.id}_${it.recurring.nextDueDate}") }
+        }
+
+        if (freshCheques.isNotEmpty() || freshRecurring.isNotEmpty()) {
+            prefs.saveNotifiedReminderKeysForDay(dayStamp, alreadyNotified)
+        }
+    }
+}
+
+object FinancialReminderScheduler {
+    const val JOB_ID = 7302
+    private const val INTERVAL_MS = 12L * 60L * 60L * 1000L
+
+    fun schedule(context: Context) {
+        val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
+        val componentName = ComponentName(context, FinancialReminderJobService::class.java)
+        val jobInfo = JobInfo.Builder(JOB_ID, componentName)
+            .setPeriodic(INTERVAL_MS)
+            .setPersisted(true)
+            .build()
+
+        runCatching {
+            scheduler.cancel(JOB_ID)
+            scheduler.schedule(jobInfo)
+        }
+    }
+
+    fun cancel(context: Context) {
+        val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
+        runCatching {
+            scheduler.cancel(JOB_ID)
+        }
+    }
+
+    fun syncSchedule(context: Context) {
+        val appContext = context.applicationContext
+        val prefs = Preferences(appContext)
+        if (prefs.isFinancialRemindersEnabled) {
+            schedule(appContext)
+        } else {
+            cancel(appContext)
+        }
+    }
+}

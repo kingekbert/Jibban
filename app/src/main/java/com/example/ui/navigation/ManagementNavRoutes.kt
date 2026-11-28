@@ -193,7 +193,13 @@ internal fun NavGraphBuilder.addManagementRoutes(
                 appLockRepository = app.appModule.appLockRepository,
                 backupManager = app.appModule.backupManager,
                 accountRepository = app.appModule.accountRepository,
-                onThemeChanged = onThemeChanged
+                autoBackupStorage = app.appModule.autoBackupStorage,
+                onThemeChanged = onThemeChanged,
+                onDataRestored = {
+                    runCatching {
+                        com.example.widget.WidgetStatusHelper.updateAllWidgets(app)
+                    }
+                }
             )
         )
         SettingsScreen(

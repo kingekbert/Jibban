@@ -23,11 +23,16 @@ data class SettingsUiState(
     val themeMode: String = "SYSTEM",
     val lastBackupTime: Long = 0L,
     val lastBackupTimeFormatted: String = "هرگز",
+    val hasAutoBackup: Boolean = false,
+    val lastAutoBackupFormatted: String = "",
+    val showRollbackAutoBackupDialog: Boolean = false,
     val isBiometricEnabled: Boolean = false,
     val isSecureScreenEnabled: Boolean = false,
     val lockGraceMs: Long = Constants.DEFAULT_LOCK_GRACE_MS,
     val isPeriodicSmsScanEnabled: Boolean = false,
     val periodicSmsScanIntervalHours: Int = Constants.DEFAULT_PERIODIC_SMS_SCAN_HOURS,
+    val isFinancialRemindersEnabled: Boolean = false,
+    val reminderDaysBefore: Int = Constants.DEFAULT_REMINDER_DAYS_BEFORE,
     val isLoading: Boolean = false,
     val userMessage: String? = null,
     val isErrorMessage: Boolean = false,
@@ -40,7 +45,9 @@ class SettingsViewModel(
     private val appLockRepository: AppLockRepository,
     private val backupManager: BackupManager,
     private val accountRepository: AccountRepository,
-    private val onThemeChanged: (String) -> Unit = {}
+    private val autoBackupStorage: com.example.data.backup.AutoBackupStorage? = null,
+    private val onThemeChanged: (String) -> Unit = {},
+    private val onDataRestored: () -> Unit = {}
 ) : ViewModel() {
 
     val accounts: StateFlow<List<AccountEntity>> = accountRepository.allAccounts
@@ -50,16 +57,25 @@ class SettingsViewModel(
             initialValue = emptyList()
         )
 
+    private val initialAutoBackupTime: Long = run {
+        val stored = settingsRepository.lastAutoBackupTime
+        if (stored > 0L) stored else (autoBackupStorage?.getLastModifiedTime() ?: 0L)
+    }
+
     private val _uiState = MutableStateFlow(
         SettingsUiState(
             themeMode = settingsRepository.themeMode,
             lastBackupTime = settingsRepository.lastBackupTime,
             lastBackupTimeFormatted = DateFormatter.formatDateTime(settingsRepository.lastBackupTime),
+            hasAutoBackup = autoBackupStorage?.hasAutoBackup() == true,
+            lastAutoBackupFormatted = if (initialAutoBackupTime > 0L) DateFormatter.formatDateTime(initialAutoBackupTime) else "",
             isBiometricEnabled = appLockRepository.lockEnabled.value,
             isSecureScreenEnabled = appLockRepository.secureScreenEnabled.value,
             lockGraceMs = appLockRepository.lockGraceMs.value,
             isPeriodicSmsScanEnabled = settingsRepository.isPeriodicSmsScanEnabled,
-            periodicSmsScanIntervalHours = settingsRepository.periodicSmsScanIntervalHours
+            periodicSmsScanIntervalHours = settingsRepository.periodicSmsScanIntervalHours,
+            isFinancialRemindersEnabled = settingsRepository.isFinancialRemindersEnabled,
+            reminderDaysBefore = settingsRepository.reminderDaysBefore
         )
     )
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
@@ -92,6 +108,48 @@ class SettingsViewModel(
                 userMessage = "بازه اسکن خودکار روی هر $clamped ساعت تنظیم شد".toPersianDigits(),
                 isErrorMessage = false
             )
+        }
+    }
+
+    fun setFinancialRemindersEnabled(context: android.content.Context, enabled: Boolean) {
+        settingsRepository.isFinancialRemindersEnabled = enabled
+        com.example.util.FinancialReminderScheduler.syncSchedule(context.applicationContext)
+        _uiState.update {
+            it.copy(
+                isFinancialRemindersEnabled = enabled,
+                userMessage = if (enabled) {
+                    "یادآور سررسید چک‌ها و اقساط (${it.reminderDaysBefore} روز قبل) فعال شد".toPersianDigits()
+                } else {
+                    "یادآور سررسید چک‌ها و اقساط غیرفعال شد"
+                },
+                isErrorMessage = false
+            )
+        }
+        if (enabled) {
+            viewModelScope.launch {
+                runCatching {
+                    com.example.util.FinancialReminderChecker.checkAndNotify(context.applicationContext)
+                }
+            }
+        }
+    }
+
+    fun setReminderDaysBefore(context: android.content.Context, days: Int) {
+        val clamped = days.coerceIn(1, 14)
+        settingsRepository.reminderDaysBefore = clamped
+        _uiState.update {
+            it.copy(
+                reminderDaysBefore = clamped,
+                userMessage = "یادآور روی $clamped روز پیش از سررسید تنظیم شد".toPersianDigits(),
+                isErrorMessage = false
+            )
+        }
+        if (settingsRepository.isFinancialRemindersEnabled) {
+            viewModelScope.launch {
+                runCatching {
+                    com.example.util.FinancialReminderChecker.checkAndNotify(context.applicationContext)
+                }
+            }
         }
     }
 
@@ -274,21 +332,28 @@ class SettingsViewModel(
             _uiState.update { it.copy(isLoading = true, showRestoreDialog = false) }
 
             try {
-                // 1. Auto backup current state before restoring
-                backupManager.createBackupJson()
+                // 1. Actually persist pre-restore auto-backup snapshot to private storage
+                val preRestoreJson = backupManager.createBackupJson()
+                val autoSavedAt = autoBackupStorage?.saveAutoBackup(preRestoreJson) ?: 0L
+                if (autoSavedAt > 0L) {
+                    settingsRepository.lastAutoBackupTime = autoSavedAt
+                }
 
                 // 2. Perform validated atomic restoration
                 when (val restoreResult = backupManager.restoreBackupDetailed(jsonString)) {
                     is com.example.data.backup.BackupRestoreResult.Success -> {
                         val now = System.currentTimeMillis()
                         settingsRepository.lastBackupTime = now
+                        onDataRestored()
                         _uiState.update {
                             it.copy(
                                 isLoading = false,
                                 lastBackupTime = now,
                                 lastBackupTimeFormatted = DateFormatter.formatDateTime(now),
+                                hasAutoBackup = autoBackupStorage?.hasAutoBackup() == true,
+                                lastAutoBackupFormatted = if (autoSavedAt > 0L) DateFormatter.formatDateTime(autoSavedAt) else it.lastAutoBackupFormatted,
                                 pendingRestoreJson = null,
-                                userMessage = "اطلاعات با موفقیت بازیابی شدند (پشتیبان‌گیری خودکار انجام شد)",
+                                userMessage = "اطلاعات با موفقیت بازیابی شدند و پشتیبان خودکار قبلی ذخیره شد",
                                 isErrorMessage = false
                             )
                         }
@@ -297,6 +362,8 @@ class SettingsViewModel(
                         _uiState.update {
                             it.copy(
                                 isLoading = false,
+                                hasAutoBackup = autoBackupStorage?.hasAutoBackup() == true,
+                                lastAutoBackupFormatted = if (autoSavedAt > 0L) DateFormatter.formatDateTime(autoSavedAt) else it.lastAutoBackupFormatted,
                                 pendingRestoreJson = null,
                                 userMessage = restoreResult.reason,
                                 isErrorMessage = true
@@ -310,6 +377,67 @@ class SettingsViewModel(
                         isLoading = false,
                         pendingRestoreJson = null,
                         userMessage = "خطایی رخ داد: ${e.localizedMessage}",
+                        isErrorMessage = true
+                    )
+                }
+            }
+        }
+    }
+
+    fun requestRollbackAutoBackup() {
+        if (_uiState.value.isLoading || autoBackupStorage?.hasAutoBackup() != true) return
+        _uiState.update { it.copy(showRollbackAutoBackupDialog = true) }
+    }
+
+    fun dismissRollbackAutoBackupDialog() {
+        _uiState.update { it.copy(showRollbackAutoBackupDialog = false) }
+    }
+
+    fun confirmRollbackAutoBackup() {
+        if (_uiState.value.isLoading) return
+        val storage = autoBackupStorage ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, showRollbackAutoBackupDialog = false) }
+            try {
+                val savedJson = storage.readAutoBackup()
+                if (savedJson.isNullOrBlank()) {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            hasAutoBackup = false,
+                            userMessage = "فایل پشتیبان خودکار یافت نشد.",
+                            isErrorMessage = true
+                        )
+                    }
+                    return@launch
+                }
+
+                when (val restoreResult = backupManager.restoreBackupDetailed(savedJson)) {
+                    is com.example.data.backup.BackupRestoreResult.Success -> {
+                        onDataRestored()
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                userMessage = "اطلاعات با موفقیت به آخرین پشتیبان خودکار بازگردانده شد",
+                                isErrorMessage = false
+                            )
+                        }
+                    }
+                    is com.example.data.backup.BackupRestoreResult.Failure -> {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                userMessage = restoreResult.reason,
+                                isErrorMessage = true
+                            )
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        userMessage = "خطا در بازگشت به پشتیبان خودکار: ${e.localizedMessage}",
                         isErrorMessage = true
                     )
                 }
@@ -335,7 +463,9 @@ class SettingsViewModel(
         private val appLockRepository: AppLockRepository,
         private val backupManager: BackupManager,
         private val accountRepository: AccountRepository,
-        private val onThemeChanged: (String) -> Unit
+        private val autoBackupStorage: com.example.data.backup.AutoBackupStorage? = null,
+        private val onThemeChanged: (String) -> Unit,
+        private val onDataRestored: () -> Unit = {}
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -344,7 +474,9 @@ class SettingsViewModel(
                 appLockRepository = appLockRepository,
                 backupManager = backupManager,
                 accountRepository = accountRepository,
-                onThemeChanged = onThemeChanged
+                autoBackupStorage = autoBackupStorage,
+                onThemeChanged = onThemeChanged,
+                onDataRestored = onDataRestored
             ) as T
         }
     }

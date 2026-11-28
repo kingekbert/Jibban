@@ -26,7 +26,8 @@ data class TransferInsertResult(
 class TransactionRepository(
     private val transactionDao: TransactionDao,
     private val database: FinTrackDatabase? = null,
-    private val transactionRunner: (suspend (suspend () -> TransferInsertResult) -> TransferInsertResult)? = null
+    private val transactionRunner: (suspend (suspend () -> TransferInsertResult) -> TransferInsertResult)? = null,
+    private val onDataChanged: () -> Unit = {}
 ) {
     val allTransactions: Flow<List<TransactionEntity>> = transactionDao.getAll()
     val allTransactionsWithDetails: Flow<List<TransactionWithDetails>> = transactionDao.getAllWithDetails()
@@ -91,23 +92,25 @@ class TransactionRepository(
     suspend fun insertTransaction(transaction: TransactionEntity): Long = withContext(Dispatchers.IO) {
         val hash = transaction.smsHash
         val shouldGuardHash = !hash.isNullOrBlank() && !SmsHashUtil.isFeeHash(hash)
-        if (!shouldGuardHash) {
-            return@withContext transactionDao.insert(transaction)
-        }
-
-        val checkAndInsert: suspend () -> Long = {
-            val existingHashes = transactionDao.getAllSmsHashesList()
-            if (SmsHashUtil.hasHashConflict(hash, existingHashes)) {
-                throw DuplicateSmsTransactionException()
-            }
+        val insertedId = if (!shouldGuardHash) {
             transactionDao.insert(transaction)
-        }
-
-        if (database != null) {
-            database.withTransaction { checkAndInsert() }
         } else {
-            checkAndInsert()
+            val checkAndInsert: suspend () -> Long = {
+                val existingHashes = transactionDao.getAllSmsHashesList()
+                if (SmsHashUtil.hasHashConflict(hash, existingHashes)) {
+                    throw DuplicateSmsTransactionException()
+                }
+                transactionDao.insert(transaction)
+            }
+
+            if (database != null) {
+                database.withTransaction { checkAndInsert() }
+            } else {
+                checkAndInsert()
+            }
         }
+        onDataChanged()
+        insertedId
     }
 
     /**
@@ -154,6 +157,8 @@ class TransactionRepository(
                 transferId = transferId,
                 feeTransactionId = feeId
             )
+        }.also {
+            onDataChanged()
         }
     }
 
@@ -161,10 +166,12 @@ class TransactionRepository(
 
     suspend fun updateTransaction(transaction: TransactionEntity) = withContext(Dispatchers.IO) {
         transactionDao.update(transaction)
+        onDataChanged()
     }
 
     suspend fun deleteTransaction(transaction: TransactionEntity) = withContext(Dispatchers.IO) {
         transactionDao.delete(transaction)
+        onDataChanged()
     }
 
     suspend fun updateBookmark(id: Long, isBookmarked: Boolean) = withContext(Dispatchers.IO) {

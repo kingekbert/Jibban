@@ -43,6 +43,8 @@ fun NavGraph(
     initialSharedSmsText: String? = null,
     navigateToScanSms: Boolean = false,
     navigateToWidgetScan: Boolean = false,
+    navigateToRoute: String? = null,
+    onRouteNavigated: () -> Unit = {},
     navController: NavHostController = rememberNavController(),
     onThemeChanged: (String) -> Unit = {}
 ) {
@@ -114,6 +116,19 @@ fun NavGraph(
         if (navigateToWidgetScan) {
             navController.navigate(Screen.WidgetScan.route) {
                 launchSingleTop = true
+            }
+        }
+    }
+
+    LaunchedEffect(navigateToRoute) {
+        when (navigateToRoute) {
+            "cheques" -> {
+                navController.navigate(Screen.Cheques.route) { launchSingleTop = true }
+                onRouteNavigated()
+            }
+            "recurring" -> {
+                navController.navigate(Screen.Recurring.route) { launchSingleTop = true }
+                onRouteNavigated()
             }
         }
     }

@@ -80,7 +80,13 @@ class SavingsGoalsViewModel(
     fun delete(goal: SavingsGoalEntity) {
         viewModelScope.launch {
             savingsGoalRepository.delete(goal)
-            _successMessage.value = "هدف پس‌انداز با موفقیت حذف شد"
+        }
+    }
+
+    fun restore(item: SavingsGoalWithDetails) {
+        viewModelScope.launch {
+            savingsGoalRepository.restoreGoalWithEntries(item.goal, item.entries)
+            _successMessage.value = "هدف پس‌انداز «${item.goal.title}» بازگردانده شد"
         }
     }
 

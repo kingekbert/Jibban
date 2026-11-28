@@ -30,9 +30,12 @@ import androidx.compose.material.icons.filled.FilterAltOff
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -47,6 +50,8 @@ import androidx.compose.material3.InputChip
 import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -56,6 +61,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
@@ -76,10 +82,14 @@ import com.example.ui.components.JalaliDatePickerBottomSheet
 import com.example.ui.screens.transactions.DateFilterPeriod
 import com.example.ui.theme.ExpenseColor
 import com.example.ui.theme.IncomeColor
+import com.example.util.BalancePrivacyState
 import com.example.util.CsvExporter
 import com.example.util.DateFormatter
 import com.example.util.JalaliDate
+import com.example.util.PdfReportData
+import com.example.util.PdfReportExporter
 import com.example.util.toPersianDigits
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,10 +103,18 @@ fun ReportsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    val isBalanceHidden by BalancePrivacyState.isBalanceHidden.collectAsStateWithLifecycle()
     var showFilterBottomSheet by remember { mutableStateOf(false) }
     var showDatePickerBottomSheet by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var editingCategoryBudget by remember { mutableStateOf<CategoryEntity?>(null) }
+    var isExportingPdf by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        BalancePrivacyState.ensureInitialized(context)
+    }
 
     BackHandler(enabled = state.isFullscreen) {
         viewModel.setFullscreen(false)
@@ -148,11 +166,22 @@ fun ReportsScreen(
 
     Scaffold(
         contentWindowInsets = if (state.isFullscreen) WindowInsets.systemBars else WindowInsets(0, 0, 0, 0),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             if (!state.isFullscreen) {
                 TopAppBar(
                     title = { Text("گزارش‌های مالی", fontWeight = FontWeight.Bold) },
                     actions = {
+                        IconButton(
+                            onClick = { BalancePrivacyState.toggle(context) },
+                            modifier = Modifier.testTag("reports_privacy_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (isBalanceHidden) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (isBalanceHidden) "نمایش مبالغ" else "مخفی کردن مبالغ",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         BadgedBox(
                             badge = {
                                 if (state.selectedDayTimestamp != null) {
@@ -207,6 +236,44 @@ fun ReportsScreen(
                                 expanded = showOverflowMenu,
                                 onDismissRequest = { showOverflowMenu = false }
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text(if (isExportingPdf) "در حال ساخت گزارش PDF..." else "خروجی گزارش PDF") },
+                                    enabled = !isExportingPdf,
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.PictureAsPdf,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        if (state.filteredTransactions.isEmpty()) {
+                                            coroutineScope.launch {
+                                                snackbarHostState.showSnackbar("تراکنشی برای ساخت گزارش PDF وجود ندارد")
+                                            }
+                                            return@DropdownMenuItem
+                                        }
+                                        isExportingPdf = true
+                                        val periodLabel = buildReportPeriodLabel(state)
+                                        val reportData = PdfReportData(
+                                            periodLabel = periodLabel,
+                                            totalIncome = state.totalIncome,
+                                            totalExpense = state.totalExpense,
+                                            netBalance = state.netBalance,
+                                            categorySummaries = state.categorySummaries,
+                                            chartIsExpense = state.chartType != TransactionType.INCOME,
+                                            transactions = state.filteredTransactions
+                                        )
+                                        coroutineScope.launch {
+                                            val result = PdfReportExporter.exportAndSharePdf(context, reportData)
+                                            isExportingPdf = false
+                                            if (result.isFailure) {
+                                                snackbarHostState.showSnackbar("خطا در ایجاد فایل گزارش PDF")
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("reports_export_pdf_item")
+                                )
                                 DropdownMenuItem(
                                     text = { Text("خروجی اکسل (CSV)") },
                                     leadingIcon = {
@@ -324,13 +391,17 @@ fun ReportsScreen(
                             ReportSummaryCard(
                                 totalIncome = state.totalIncome,
                                 totalExpense = state.totalExpense,
-                                netBalance = state.netBalance
+                                netBalance = state.netBalance,
+                                isBalanceHidden = isBalanceHidden
                             )
                         }
 
                         // 2. روند درآمد و هزینه ۶ ماه اخیر
                         item {
-                            MonthlyTrendCard(monthlyTrends = state.monthlyTrends)
+                            MonthlyTrendCard(
+                                monthlyTrends = state.monthlyTrends,
+                                isBalanceHidden = isBalanceHidden
+                            )
                         }
 
                         // 3. نمودار دونات تفکیک دسته‌ها با سوییچ سریع هزینه‌ها/درآمدها
@@ -392,6 +463,7 @@ fun ReportsScreen(
                                             categorySummaries = state.categorySummaries,
                                             totalAmount = totalForType,
                                             isExpense = isExpense,
+                                            isBalanceHidden = isBalanceHidden,
                                             modifier = Modifier.size(228.dp)
                                         )
                                         ChartLegend(categorySummaries = state.categorySummaries)
@@ -414,6 +486,7 @@ fun ReportsScreen(
                             items(state.categorySummaries, key = { it.category.id }) { summary ->
                                 CategorySummaryItem(
                                     summary = summary,
+                                    isBalanceHidden = isBalanceHidden,
                                     onClick = {
                                         onCategoryClick?.invoke(
                                             summary.category.id,
@@ -433,6 +506,7 @@ fun ReportsScreen(
                         CategoryBudgetSection(
                             budgetList = state.budgetProgressList,
                             allCategories = state.categories,
+                            isBalanceHidden = isBalanceHidden,
                             onSetBudgetClick = { editingCategoryBudget = it }
                         )
                     }
@@ -440,7 +514,10 @@ fun ReportsScreen(
                     // 6. هوش مصنوعی و بینش مالی (آخر)
                     if (!isCompletelyEmpty) {
                         item {
-                            FinancialInsightCard(insight = state.financialInsight)
+                            FinancialInsightCard(
+                                insight = state.financialInsight,
+                                isBalanceHidden = isBalanceHidden
+                            )
                         }
                     }
                 }
@@ -705,3 +782,25 @@ private fun ActiveFilterChip(
         shape = RoundedCornerShape(8.dp)
     )
 }
+
+private fun buildReportPeriodLabel(state: ReportsUiState): String {
+    val parts = mutableListOf<String>()
+    when {
+        state.selectedDayTimestamp != null -> {
+            parts.add(JalaliDate.fromTimestamp(state.selectedDayTimestamp).format(includeDayName = false))
+        }
+        state.selectedPeriod == DateFilterPeriod.CUSTOM &&
+            state.customStartTimestamp != null &&
+            state.customEndTimestamp != null -> {
+            parts.add("${DateFormatter.formatShort(state.customStartTimestamp)} تا ${DateFormatter.formatShort(state.customEndTimestamp)}")
+        }
+        else -> {
+            parts.add(state.selectedPeriod.label)
+        }
+    }
+    state.selectedAccountId?.let { accId ->
+        state.accounts.find { it.id == accId }?.name?.let { parts.add("حساب $it") }
+    }
+    return parts.joinToString(" • ")
+}
+

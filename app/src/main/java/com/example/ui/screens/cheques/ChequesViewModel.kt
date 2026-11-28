@@ -104,7 +104,13 @@ class ChequesViewModel(
     fun delete(cheque: ChequeEntity) {
         viewModelScope.launch {
             chequeRepository.delete(cheque)
-            _successMessage.value = "چک با موفقیت حذف شد"
+        }
+    }
+
+    fun restore(cheque: ChequeEntity) {
+        viewModelScope.launch {
+            chequeRepository.insert(cheque)
+            _successMessage.value = "چک با موفقیت بازگردانده شد"
         }
     }
 

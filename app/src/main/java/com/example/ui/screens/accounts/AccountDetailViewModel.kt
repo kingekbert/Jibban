@@ -11,15 +11,30 @@ import com.example.data.local.relation.TransactionWithDetails
 import com.example.data.repository.AccountRepository
 import com.example.data.repository.SmsPatternRepository
 import com.example.data.repository.TransactionRepository
+import com.example.util.JalaliDate
+import com.example.util.toEnglishDigits
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.ZoneId
+
+enum class AccountDateRangeFilter(val label: String) {
+    ALL("همه زمان‌ها"),
+    THIS_MONTH("این ماه"),
+    LAST_30_DAYS("۳۰ روز اخیر"),
+    LAST_90_DAYS("۳ ماه اخیر")
+}
 
 data class AccountDetailUiState(
     val accountWithBalance: AccountWithBalance? = null,
     val transactions: List<TransactionWithDetails> = emptyList(),
+    val filteredTransactions: List<TransactionWithDetails> = emptyList(),
+    val searchQuery: String = "",
+    val selectedTypeFilter: TransactionType? = null,
+    val selectedDateFilter: AccountDateRangeFilter = AccountDateRangeFilter.ALL,
     val patterns: List<SmsPatternEntity> = emptyList(),
     val totalIncome: Long = 0L,
     val totalExpense: Long = 0L,
@@ -29,6 +44,17 @@ data class AccountDetailUiState(
     val reconciliationDiff: Long = 0L,
     val isReconciliationSynced: Boolean = true,
     val hasSnapshots: Boolean = false
+) {
+    val hasActiveFilters: Boolean
+        get() = searchQuery.isNotBlank() ||
+            selectedTypeFilter != null ||
+            selectedDateFilter != AccountDateRangeFilter.ALL
+}
+
+private data class AccountTxFilterState(
+    val searchQuery: String = "",
+    val selectedTypeFilter: TransactionType? = null,
+    val selectedDateFilter: AccountDateRangeFilter = AccountDateRangeFilter.ALL
 )
 
 class AccountDetailViewModel(
@@ -39,19 +65,43 @@ class AccountDetailViewModel(
     reconciliationRepository: com.example.data.repository.ReconciliationRepository
 ) : ViewModel() {
 
+    private val _searchQuery = MutableStateFlow("")
+    private val _selectedTypeFilter = MutableStateFlow<TransactionType?>(null)
+    private val _selectedDateFilter = MutableStateFlow(AccountDateRangeFilter.ALL)
+
+    private val _filterState = combine(
+        _searchQuery,
+        _selectedTypeFilter,
+        _selectedDateFilter
+    ) { query, typeFilter, dateFilter ->
+        AccountTxFilterState(query, typeFilter, dateFilter)
+    }
+
     init {
         viewModelScope.launch {
             runCatching { reconciliationRepository.cleanupInvalidFutureSnapshots(accountId) }
         }
     }
 
-    val uiState: StateFlow<AccountDetailUiState> = combine(
+    private val _baseDataFlow = combine(
         accountRepository.getAccountWithBalance(accountId),
         transactionRepository.getTransactionsByAccount(accountId),
         smsPatternRepository.allPatterns,
-        reconciliationRepository.getLatestSnapshotFlow(accountId),
-        reconciliationRepository.getAdjustmentsForAccount(accountId)
-    ) { accountWithBalance, transactions, allPatterns, latestSnapshot, adjustments ->
+        reconciliationRepository.getLatestSnapshotFlow(accountId)
+    ) { accountWithBalance, transactions, allPatterns, latestSnapshot ->
+        Pair(Pair(accountWithBalance, transactions), Pair(allPatterns, latestSnapshot))
+    }
+
+    val uiState: StateFlow<AccountDetailUiState> = combine(
+        _baseDataFlow,
+        reconciliationRepository.getAdjustmentsForAccount(accountId),
+        _filterState
+    ) { baseData, _, filters ->
+        val accountWithBalance = baseData.first.first
+        val transactions = baseData.first.second
+        val allPatterns = baseData.second.first
+        val latestSnapshot = baseData.second.second
+
         var incomeSum = 0L
         var expenseSum = 0L
 
@@ -70,13 +120,39 @@ class AccountDetailViewModel(
             }
         }
 
+        val zoneId = ZoneId.systemDefault()
+        val now = System.currentTimeMillis()
+        val minDate = when (filters.selectedDateFilter) {
+            AccountDateRangeFilter.ALL -> 0L
+            AccountDateRangeFilter.THIS_MONTH -> JalaliDate.getStartOfCurrentMonth(zoneId)
+            AccountDateRangeFilter.LAST_30_DAYS -> now - (30L * 24L * 60L * 60L * 1000L)
+            AccountDateRangeFilter.LAST_90_DAYS -> now - (90L * 24L * 60L * 60L * 1000L)
+        }
+        val normalizedQuery = filters.searchQuery.trim().toEnglishDigits().lowercase()
+
+        val filtered = transactions.filter { item ->
+            val tx = item.transaction
+            val matchesDate = tx.date >= minDate
+            val matchesType = filters.selectedTypeFilter == null || tx.type == filters.selectedTypeFilter
+            val matchesQuery = if (normalizedQuery.isEmpty()) {
+                true
+            } else {
+                val noteMatch = tx.note?.toEnglishDigits()?.lowercase()?.contains(normalizedQuery) == true
+                val catMatch = item.categoryName?.toEnglishDigits()?.lowercase()?.contains(normalizedQuery) == true
+                val toAccMatch = item.toAccountName?.toEnglishDigits()?.lowercase()?.contains(normalizedQuery) == true
+                val amountMatch = tx.amount.toString().contains(normalizedQuery.replace(",", ""))
+                noteMatch || catMatch || toAccMatch || amountMatch
+            }
+            matchesDate && matchesType && matchesQuery
+        }
+
         val account = accountWithBalance?.account
         val accountPatterns = allPatterns.filter { p ->
             (account != null && p.bankName.equals(account.name, ignoreCase = true)) ||
-            (account != null && p.accountIdentifier.isNotBlank() && (
-                account.cardNumber?.endsWith(p.accountIdentifier) == true ||
-                account.shabaNumber?.contains(p.accountIdentifier) == true
-            ))
+                (account != null && p.accountIdentifier.isNotBlank() && (
+                    account.cardNumber?.endsWith(p.accountIdentifier) == true ||
+                        account.shabaNumber?.contains(p.accountIdentifier) == true
+                    ))
         }
 
         val currentAppBal = accountWithBalance?.currentBalance ?: account?.initialBalance ?: 0L
@@ -94,6 +170,10 @@ class AccountDetailViewModel(
         AccountDetailUiState(
             accountWithBalance = accountWithBalance,
             transactions = transactions,
+            filteredTransactions = filtered,
+            searchQuery = filters.searchQuery,
+            selectedTypeFilter = filters.selectedTypeFilter,
+            selectedDateFilter = filters.selectedDateFilter,
             patterns = accountPatterns,
             totalIncome = incomeSum,
             totalExpense = expenseSum,
@@ -109,6 +189,24 @@ class AccountDetailViewModel(
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = AccountDetailUiState()
     )
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun setTypeFilter(type: TransactionType?) {
+        _selectedTypeFilter.value = if (_selectedTypeFilter.value == type) null else type
+    }
+
+    fun setDateFilter(filter: AccountDateRangeFilter) {
+        _selectedDateFilter.value = filter
+    }
+
+    fun clearFilters() {
+        _searchQuery.value = ""
+        _selectedTypeFilter.value = null
+        _selectedDateFilter.value = AccountDateRangeFilter.ALL
+    }
 
     class Factory(
         private val accountId: Long,

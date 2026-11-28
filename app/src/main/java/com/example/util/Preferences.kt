@@ -83,6 +83,36 @@ class Preferences(private val context: Context) {
     var smsScanDays: Int
         get() = prefs.getInt(Constants.KEY_SMS_SCAN_DAYS, Constants.DEFAULT_SMS_SCAN_DAYS).coerceIn(1, 365)
         set(value) = prefs.edit().putInt(Constants.KEY_SMS_SCAN_DAYS, value.coerceIn(1, 365)).apply()
+
+    var lastAutoBackupTime: Long
+        get() = prefs.getLong(Constants.KEY_LAST_AUTO_BACKUP_TIME, 0L)
+        set(value) = prefs.edit().putLong(Constants.KEY_LAST_AUTO_BACKUP_TIME, value).apply()
+
+    var isFinancialRemindersEnabled: Boolean
+        get() = prefs.getBoolean(Constants.KEY_FINANCIAL_REMINDERS_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(Constants.KEY_FINANCIAL_REMINDERS_ENABLED, value).apply()
+
+    var reminderDaysBefore: Int
+        get() = prefs.getInt(
+            Constants.KEY_REMINDER_DAYS_BEFORE,
+            Constants.DEFAULT_REMINDER_DAYS_BEFORE
+        ).coerceIn(1, 14)
+        set(value) = prefs.edit()
+            .putInt(Constants.KEY_REMINDER_DAYS_BEFORE, value.coerceIn(1, 14))
+            .apply()
+
+    fun getNotifiedReminderKeysForDay(dayStamp: String): Set<String> {
+        val savedDay = prefs.getString(Constants.KEY_NOTIFIED_REMINDERS_DAY, null)
+        if (savedDay != dayStamp) return emptySet()
+        return prefs.getStringSet(Constants.KEY_NOTIFIED_REMINDER_KEYS, emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun saveNotifiedReminderKeysForDay(dayStamp: String, keys: Set<String>) {
+        prefs.edit()
+            .putString(Constants.KEY_NOTIFIED_REMINDERS_DAY, dayStamp)
+            .putStringSet(Constants.KEY_NOTIFIED_REMINDER_KEYS, keys)
+            .apply()
+    }
 }
 
 object BalancePrivacyState {

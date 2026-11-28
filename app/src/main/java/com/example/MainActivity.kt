@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 class MainActivity : FragmentActivity() {
     private val navigateToWidgetScanState = mutableStateOf(false)
     private val navigateToScanSmsState = mutableStateOf(false)
+    private val navigateToRouteState = mutableStateOf<String?>(null)
     private val sharedSmsTextState = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,6 +91,8 @@ class MainActivity : FragmentActivity() {
                                 initialSharedSmsText = sharedSmsTextState.value,
                                 navigateToScanSms = navigateToScanSmsState.value,
                                 navigateToWidgetScan = navigateToWidgetScanState.value,
+                                navigateToRoute = navigateToRouteState.value,
+                                onRouteNavigated = { navigateToRouteState.value = null },
                                 onThemeChanged = { newMode ->
                                     themeModeState.value = newMode
                                     com.example.widget.WidgetStatusHelper.updateAllWidgets(this@MainActivity)
@@ -137,13 +140,20 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleIncomingIntent(intent: android.content.Intent?) {
+        val target = intent?.getStringExtra("navigate_to")
         val autoScan = intent?.getBooleanExtra("extra_auto_scan", false) == true ||
-                intent?.getStringExtra("navigate_to") == "widget_scan"
-        val scanSms = intent?.getStringExtra("navigate_to") == "scan_sms"
+                target == "widget_scan"
+        val scanSms = target == "scan_sms"
+        val deepRoute = when (target) {
+            "cheques" -> "cheques"
+            "recurring" -> "recurring"
+            else -> null
+        }
         val sharedText = intent?.getStringExtra("shared_sms_text")
 
         navigateToWidgetScanState.value = autoScan
         navigateToScanSmsState.value = scanSms
+        navigateToRouteState.value = deepRoute
         sharedSmsTextState.value = sharedText
     }
 }

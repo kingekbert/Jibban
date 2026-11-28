@@ -69,6 +69,18 @@ class SavingsGoalRepository(
             savingsGoalDao.deleteById(id)
         }
 
+    suspend fun restoreGoalWithEntries(
+        goal: SavingsGoalEntity,
+        entries: List<SavingsGoalEntryEntity>
+    ) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val restoredId = savingsGoalDao.insert(goal)
+            entries.forEach { entry ->
+                savingsGoalDao.insertEntry(entry.copy(goalId = restoredId))
+            }
+        }
+    }
+
     suspend fun deposit(
         goalId: Long,
         amount: Long,

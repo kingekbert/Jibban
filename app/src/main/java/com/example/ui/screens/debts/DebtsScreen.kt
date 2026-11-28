@@ -258,8 +258,8 @@ fun DebtsScreen(
                             snackbarHostState.currentSnackbarData?.dismiss()
                             val result = snackbarHostState.showSnackbar(
                                 message = "$typeLabel «${deletedDebt.personName}» حذف شد",
-                                actionLabel = "بازگردانی",
-                                duration = SnackbarDuration.Short
+                                actionLabel = "واگرد",
+                                duration = SnackbarDuration.Long
                             )
                             if (result == SnackbarResult.ActionPerformed) {
                                 viewModel.restoreDebt(deletedDebt)

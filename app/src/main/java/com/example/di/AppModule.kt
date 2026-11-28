@@ -24,12 +24,18 @@ class AppModule(private val context: Context) {
         AccountRepository(database.accountDao())
     }
 
+    private val refreshWidgets: () -> Unit = {
+        runCatching {
+            com.example.widget.WidgetStatusHelper.updateAllWidgets(context.applicationContext)
+        }
+    }
+
     val categoryRepository: CategoryRepository by lazy {
-        CategoryRepository(database.categoryDao())
+        CategoryRepository(database.categoryDao(), onDataChanged = refreshWidgets)
     }
 
     val transactionRepository: TransactionRepository by lazy {
-        TransactionRepository(database.transactionDao(), database)
+        TransactionRepository(database.transactionDao(), database, onDataChanged = refreshWidgets)
     }
 
     val settingsRepository: SettingsRepository by lazy {
@@ -42,6 +48,10 @@ class AppModule(private val context: Context) {
 
     val backupManager: BackupManager by lazy {
         BackupManager(database)
+    }
+
+    val autoBackupStorage: com.example.data.backup.AutoBackupStorage by lazy {
+        com.example.data.backup.AutoBackupStorage(context.applicationContext)
     }
 
     val debtRepository: com.example.data.repository.DebtRepository by lazy {

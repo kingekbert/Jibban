@@ -63,6 +63,7 @@ fun TransactionCard(
     onToggleBookmark: (() -> Unit)? = null,
     showDate: Boolean = true,
     showBookmarkIndicator: Boolean = false,
+    isAmountHidden: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val tx = transactionWithDetails.transaction
@@ -197,24 +198,35 @@ fun TransactionCard(
                     )
 
                     Row(verticalAlignment = Alignment.Bottom) {
-                        Text(
-                            text = if (amountPrefix.isNotEmpty()) "$amountPrefix$formattedAmount" else formattedAmount,
-                            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Bold,
-                            color = amountColor,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text(
-                            text = "ریال",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontSize = 10.sp,
-                            color = amountColor.copy(alpha = 0.78f),
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(bottom = 1.dp)
-                        )
+                        if (isAmountHidden) {
+                            Text(
+                                text = "••••••",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = amountColor,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        } else {
+                            Text(
+                                text = if (amountPrefix.isNotEmpty()) "$amountPrefix$formattedAmount" else formattedAmount,
+                                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                color = amountColor,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "ریال",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                color = amountColor.copy(alpha = 0.78f),
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(bottom = 1.dp)
+                            )
+                        }
                     }
                 }
 

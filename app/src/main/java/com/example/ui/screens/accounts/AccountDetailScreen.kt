@@ -57,24 +57,35 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import com.example.data.local.entity.TransactionType
 import com.example.ui.components.rememberAnimatedAmount
+import com.example.util.BalancePrivacyState
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -101,6 +112,11 @@ fun AccountDetailScreen(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+    val isBalanceHidden by BalancePrivacyState.isBalanceHidden.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        BalancePrivacyState.ensureInitialized(context)
+    }
 
     val copyToClipboard: (label: String, text: String, feedback: String) -> Unit = { label, text, feedback ->
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -121,6 +137,15 @@ fun AccountDetailScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = { BalancePrivacyState.toggle(context) },
+                        modifier = Modifier.testTag("account_detail_privacy_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (isBalanceHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                            contentDescription = if (isBalanceHidden) "نمایش مبالغ" else "مخفی کردن مبالغ"
+                        )
+                    }
                     if (account != null) {
                         IconButton(onClick = { onNavigateToEditAccount(account.id) }) {
                             Icon(
@@ -201,7 +226,7 @@ fun AccountDetailScreen(
                                 durationMillis = 520
                             )
                             Text(
-                                text = AmountFormatter.format(animatedBalance),
+                                text = if (isBalanceHidden) "••••••••" else AmountFormatter.format(animatedBalance),
                                 style = MaterialTheme.typography.displayLarge.copy(fontFeatureSettings = "tnum"),
                                 fontSize = 32.sp,
                                 fontWeight = FontWeight.Bold,
@@ -324,13 +349,13 @@ fun AccountDetailScreen(
                     ) {
                         StatBox(
                             title = "ورودی کل",
-                            amountStr = AmountFormatter.format(animatedIncome),
+                            amountStr = if (isBalanceHidden) "••••••" else AmountFormatter.format(animatedIncome),
                             color = incomeTint,
                             modifier = Modifier.weight(1f)
                         )
                         StatBox(
                             title = "خروجی کل",
-                            amountStr = AmountFormatter.format(animatedExpense),
+                            amountStr = if (isBalanceHidden) "••••••" else AmountFormatter.format(animatedExpense),
                             color = expenseTint,
                             modifier = Modifier.weight(1f)
                         )
@@ -441,13 +466,18 @@ fun AccountDetailScreen(
                                     )
                                 }
                                 else -> {
-                                    val absDiff = kotlin.math.abs(state.reconciliationDiff)
-                                    val diffSign = if (state.reconciliationDiff > 0L) "+" else "-"
-                                    val diffStr = AmountFormatter.format(absDiff)
-                                    val bankBalStr = AmountFormatter.format(state.latestSnapshot?.balance ?: 0L)
-                                    val appBalStr = AmountFormatter.format(state.appBalanceAtSnapshot)
+                                    val diffMessage = if (isBalanceHidden) {
+                                        "اختلاف مانده با بانک ثبت شده است (مبالغ مخفی)"
+                                    } else {
+                                        val absDiff = kotlin.math.abs(state.reconciliationDiff)
+                                        val diffSign = if (state.reconciliationDiff > 0L) "+" else "-"
+                                        val diffStr = AmountFormatter.format(absDiff)
+                                        val bankBalStr = AmountFormatter.format(state.latestSnapshot?.balance ?: 0L)
+                                        val appBalStr = AmountFormatter.format(state.appBalanceAtSnapshot)
+                                        "اختلاف $diffSign$diffStr با بانک (بانک: $bankBalStr / اپ: $appBalStr)"
+                                    }
                                     Text(
-                                        text = "اختلاف $diffSign$diffStr با بانک (بانک: $bankBalStr / اپ: $appBalStr)",
+                                        text = diffMessage,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.error
@@ -593,14 +623,100 @@ fun AccountDetailScreen(
                     }
                 }
 
-                // Transactions List Header
+                // Transactions List Header + Search & Quick Filters
                 item {
-                    Text(
-                        text = "تراکنش‌های این حساب (${state.transactionCount})",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val countLabel = if (state.hasActiveFilters) {
+                                "${state.filteredTransactions.size} از ${state.transactionCount}".toPersianDigits()
+                            } else {
+                                "${state.transactionCount}".toPersianDigits()
+                            }
+                            Text(
+                                text = "تراکنش‌های این حساب ($countLabel)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (state.hasActiveFilters) {
+                                TextButton(onClick = { viewModel.clearFilters() }) {
+                                    Text("پاک کردن فیلتر", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+
+                        if (state.transactions.isNotEmpty()) {
+                            OutlinedTextField(
+                                value = state.searchQuery,
+                                onValueChange = { viewModel.setSearchQuery(it) },
+                                placeholder = { Text("جستجو در یادداشت، دسته یا مبلغ...") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Search,
+                                        contentDescription = "جستجو"
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (state.searchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { viewModel.setSearchQuery("") }) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "پاک کردن جستجو"
+                                            )
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("account_detail_search_input")
+                            )
+
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val typeOptions = listOf(
+                                    null to "همه انواع",
+                                    TransactionType.EXPENSE to "هزینه",
+                                    TransactionType.INCOME to "درآمد",
+                                    TransactionType.TRANSFER to "انتقال"
+                                )
+                                items(typeOptions, key = { it.first?.name ?: "ALL_TYPE" }) { (type, label) ->
+                                    FilterChip(
+                                        selected = state.selectedTypeFilter == type,
+                                        onClick = {
+                                            if (type == null) {
+                                                viewModel.setTypeFilter(null)
+                                            } else {
+                                                viewModel.setTypeFilter(type)
+                                            }
+                                        },
+                                        label = { Text(label) },
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                }
+                            }
+
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(AccountDateRangeFilter.values().toList(), key = { it.name }) { period ->
+                                    FilterChip(
+                                        selected = state.selectedDateFilter == period,
+                                        onClick = { viewModel.setDateFilter(period) },
+                                        label = { Text(period.label) },
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if (state.transactions.isEmpty()) {
@@ -611,11 +727,39 @@ fun AccountDetailScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                } else if (state.filteredTransactions.isEmpty()) {
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            )
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "تراکنشی مطابق جستجو یا فیلتر فعلی یافت نشد.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                TextButton(onClick = { viewModel.clearFilters() }) {
+                                    Text("نمایش همه تراکنش‌ها")
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    items(state.transactions, key = { it.transaction.id }) { tx ->
+                    items(state.filteredTransactions, key = { it.transaction.id }) { tx ->
                         TransactionCard(
                             transactionWithDetails = tx,
                             onClick = { onNavigateToEditTransaction(tx.transaction.id) },
+                            isAmountHidden = isBalanceHidden,
                             modifier = Modifier.animateItem(
                                 fadeInSpec = tween(220),
                                 fadeOutSpec = tween(180),
