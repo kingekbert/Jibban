@@ -97,9 +97,7 @@ object ReminderNotificationHelper {
             .setContentIntent(buildRoutePendingIntent(context, "cheques", CHEQUE_NOTIFICATION_ID))
             .build()
 
-        runCatching {
-            NotificationManagerCompat.from(context).notify(CHEQUE_NOTIFICATION_ID, notification)
-        }
+        notifySafely(context, CHEQUE_NOTIFICATION_ID, notification)
     }
 
     fun showRecurringReminders(context: Context, dueItems: List<RecurringWithDetails>) {
@@ -134,8 +132,26 @@ object ReminderNotificationHelper {
             .setContentIntent(buildRoutePendingIntent(context, "recurring", RECURRING_NOTIFICATION_ID))
             .build()
 
-        runCatching {
-            NotificationManagerCompat.from(context).notify(RECURRING_NOTIFICATION_ID, notification)
+        notifySafely(context, RECURRING_NOTIFICATION_ID, notification)
+    }
+
+    private fun notifySafely(
+        context: Context,
+        notificationId: Int,
+        notification: android.app.Notification
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        try {
+            NotificationManagerCompat.from(context).notify(notificationId, notification)
+        } catch (_: SecurityException) {
+            // Permission may have been revoked between check and notify
         }
     }
 }
