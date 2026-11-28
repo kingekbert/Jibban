@@ -8,30 +8,34 @@ import java.io.File
 /**
  * Persists an internal pre-restore auto-backup snapshot in app-private storage so users can
  * safely roll back after restoring a backup file.
+ *
+ * The [DIR_NAME] directory under app files is explicitly excluded from Android Cloud Backup
+ * and Device Transfer via backup_rules.xml and data_extraction_rules.xml.
  */
-class AutoBackupStorage(private val context: Context) {
+class AutoBackupStorage internal constructor(private val backupDir: File) {
+
+    constructor(context: Context) : this(File(context.filesDir, DIR_NAME))
 
     private fun backupFile(): File {
-        val dir = File(context.filesDir, DIR_NAME)
-        if (!dir.exists()) {
-            dir.mkdirs()
+        if (!backupDir.exists()) {
+            backupDir.mkdirs()
         }
-        return File(dir, FILE_NAME)
+        return File(backupDir, FILE_NAME)
     }
 
     fun hasAutoBackup(): Boolean {
-        val file = File(File(context.filesDir, DIR_NAME), FILE_NAME)
+        val file = File(backupDir, FILE_NAME)
         return file.exists() && file.length() > 0L
     }
 
     fun getLastModifiedTime(): Long {
-        val file = File(File(context.filesDir, DIR_NAME), FILE_NAME)
+        val file = File(backupDir, FILE_NAME)
         return if (file.exists() && file.length() > 0L) file.lastModified() else 0L
     }
 
     suspend fun saveAutoBackup(jsonContent: String): Long = withContext(Dispatchers.IO) {
         val target = backupFile()
-        val temp = File(target.parentFile, "$FILE_NAME.tmp")
+        val temp = File(target.parentFile, TEMP_FILE_NAME)
         temp.writeText(jsonContent, Charsets.UTF_8)
         if (target.exists()) {
             target.delete()
@@ -44,13 +48,14 @@ class AutoBackupStorage(private val context: Context) {
     }
 
     suspend fun readAutoBackup(): String? = withContext(Dispatchers.IO) {
-        val file = File(File(context.filesDir, DIR_NAME), FILE_NAME)
+        val file = File(backupDir, FILE_NAME)
         if (!file.exists() || file.length() <= 0L) return@withContext null
         runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
     }
 
     companion object {
-        private const val DIR_NAME = "auto_backups"
-        private const val FILE_NAME = "pre_restore_backup.json"
+        internal const val DIR_NAME = "auto_backups"
+        internal const val FILE_NAME = "pre_restore_backup.json"
+        internal const val TEMP_FILE_NAME = "$FILE_NAME.tmp"
     }
 }

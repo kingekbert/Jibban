@@ -2,7 +2,6 @@ package com.example.ui.screens.import_sms
 
 import android.content.Intent
 import android.os.Bundle
-import android.util.Log
 import androidx.activity.ComponentActivity
 import com.example.MainActivity
 
@@ -26,17 +25,7 @@ class SmsShareActivity : ComponentActivity() {
             ?: intent?.getStringExtra("phone_number")
 
         if (!rawText.isNullOrBlank()) {
-            var cleaned = rawText
-            // If the shared text contains URL encoded space %20
-            if (cleaned.contains("%20")) {
-                cleaned = cleaned.replace("%20", " ")
-            }
-            // If the shared text uses '+' as space separator (e.g. url form-encoded without spaces)
-            if (cleaned.contains("+") && !cleaned.contains(" ") && cleaned.contains(Regex("""[^\d\s]\+[^\d\s]"""))) {
-                cleaned = cleaned.replace("+", " ")
-            }
-
-            Log.d("ShareDebug", "raw=$rawText, cleaned=$cleaned, sender=$extraSender")
+            val cleaned = cleanSharedSmsText(rawText)
 
             SharedSmsHolder.sharedText = cleaned
             SharedSmsHolder.sharedSender = extraSender
@@ -52,5 +41,20 @@ class SmsShareActivity : ComponentActivity() {
             startActivity(mainIntent)
         }
         finish()
+    }
+
+    companion object {
+        internal fun cleanSharedSmsText(rawText: String): String {
+            var cleaned = rawText
+            // If the shared text contains URL encoded space %20
+            if (cleaned.contains("%20")) {
+                cleaned = cleaned.replace("%20", " ")
+            }
+            // If the shared text uses '+' as space separator (e.g. url form-encoded without spaces)
+            if (cleaned.contains("+") && !cleaned.contains(" ") && cleaned.contains(Regex("""[^\d\s]\+[^\d\s]"""))) {
+                cleaned = cleaned.replace("+", " ")
+            }
+            return cleaned
+        }
     }
 }

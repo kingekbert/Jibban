@@ -124,7 +124,8 @@ class WidgetQuickRegisterSecurityTest {
         accountIdent: String? = "5678",
         description: String? = "خرید سوپرمارکت",
         balance: Long? = 1_500_000L,
-        isRegistered: Boolean = false
+        isRegistered: Boolean = false,
+        matchedAccountId: Long? = null
     ): ScannedSmsItem = ScannedSmsItem(
         id = hash,
         parsedSms = ParsedSms(
@@ -140,7 +141,8 @@ class WidgetQuickRegisterSecurityTest {
         smsHash = hash,
         date = date ?: fixedNow - 60_000L,
         isRecognized = true,
-        isRegistered = isRegistered
+        isRegistered = isRegistered,
+        matchedAccountId = matchedAccountId
     )
 
     @Test
@@ -348,6 +350,119 @@ class WidgetQuickRegisterSecurityTest {
         assertEquals(300_000L, gateway.settledDongTransactions.first().amount)
         assertEquals(TransactionType.INCOME, gateway.settledDongTransactions.first().type)
         assertTrue(gateway.pendingItems.isEmpty())
+    }
+
+    @Test
+    fun `known account matched by preferredAccountId, card identifier, or unique bank name registers in exact account`() = runBlocking {
+        val account1 = AccountEntity(
+            id = 1L, name = "بانک ملت", type = AccountType.BANK, initialBalance = 0L,
+            color = 0, icon = "bank", cardNumber = "6104337812345678"
+        )
+        val account2 = AccountEntity(
+            id = 2L, name = "بانک سامان", type = AccountType.BANK, initialBalance = 0L,
+            color = 0, icon = "bank", cardNumber = "6219861098764321"
+        )
+        val byPreferred = pendingSms(hash = "acc_pref", bankName = "", accountIdent = "", matchedAccountId = 2L)
+        val byCard = pendingSms(hash = "acc_card", bankName = "", accountIdent = "4321", matchedAccountId = null)
+        val byBank = pendingSms(hash = "acc_bank", bankName = "بانک سامان", accountIdent = "", matchedAccountId = null)
+
+        val gateway = FakeRegistrationGateway(
+            accounts = mutableListOf(account1, account2),
+            pendingItems = mutableListOf(byPreferred, byCard, byBank)
+        )
+        val engine = WidgetQuickRegisterEngine(gateway, clock = { fixedNow })
+
+        assertTrue(engine.register("acc_pref", 10L) is WidgetRegisterResult.Success)
+        assertTrue(engine.register("acc_card", 10L) is WidgetRegisterResult.Success)
+        assertTrue(engine.register("acc_bank", 10L) is WidgetRegisterResult.Success)
+
+        assertEquals(3, gateway.insertedTransactions.size)
+        assertTrue(gateway.insertedTransactions.all { it.accountId == 2L })
+    }
+
+    @Test
+    fun `unmatched account identifier returns AccountNotMatched and never falls back to first account`() = runBlocking {
+        val item = pendingSms(hash = "unknown_ident", bankName = "بانک ملت", accountIdent = "9999")
+        val gateway = FakeRegistrationGateway(pendingItems = mutableListOf(item))
+        val engine = WidgetQuickRegisterEngine(gateway, clock = { fixedNow })
+
+        val result = engine.register("unknown_ident", requestedCategoryId = 10L)
+
+        assertEquals(WidgetRegisterResult.AccountNotMatched, result)
+        assertTrue(gateway.insertedTransactions.isEmpty())
+        assertEquals(1, gateway.pendingItems.size)
+    }
+
+    @Test
+    fun `unmatched bank name returns AccountNotMatched and never falls back to first account`() = runBlocking {
+        val item = pendingSms(hash = "unknown_bank", bankName = "بانک پاسارگاد", accountIdent = "")
+        val gateway = FakeRegistrationGateway(pendingItems = mutableListOf(item))
+        val engine = WidgetQuickRegisterEngine(gateway, clock = { fixedNow })
+
+        val result = engine.register("unknown_bank", requestedCategoryId = 10L)
+
+        assertEquals(WidgetRegisterResult.AccountNotMatched, result)
+        assertTrue(gateway.insertedTransactions.isEmpty())
+        assertEquals(1, gateway.pendingItems.size)
+    }
+
+    @Test
+    fun `sms missing both account identifier and bank name returns AccountNotMatched`() = runBlocking {
+        val noInfo = pendingSms(hash = "no_info", bankName = "", accountIdent = "")
+        val genericBank = pendingSms(hash = "generic_bank", bankName = "بانک", accountIdent = "")
+        val gateway = FakeRegistrationGateway(pendingItems = mutableListOf(noInfo, genericBank))
+        val engine = WidgetQuickRegisterEngine(gateway, clock = { fixedNow })
+
+        assertEquals(WidgetRegisterResult.AccountNotMatched, engine.register("no_info", 10L))
+        assertEquals(WidgetRegisterResult.AccountNotMatched, engine.register("generic_bank", 10L))
+        assertTrue(gateway.insertedTransactions.isEmpty())
+        assertEquals(2, gateway.pendingItems.size)
+    }
+
+    @Test
+    fun `deleted or invalid preferredAccountId returns AccountNotMatched without switching to another account`() = runBlocking {
+        val deletedAccountSms = pendingSms(
+            hash = "deleted_pref",
+            bankName = "بانک ملت",
+            accountIdent = "5678",
+            matchedAccountId = 999L // Account 999 was deleted
+        )
+        val invalidIdSms = pendingSms(
+            hash = "invalid_pref",
+            bankName = "بانک ملت",
+            accountIdent = "5678",
+            matchedAccountId = -5L
+        )
+        val gateway = FakeRegistrationGateway(pendingItems = mutableListOf(deletedAccountSms, invalidIdSms))
+        val engine = WidgetQuickRegisterEngine(gateway, clock = { fixedNow })
+
+        assertEquals(WidgetRegisterResult.AccountNotMatched, engine.register("deleted_pref", 10L))
+        assertEquals(WidgetRegisterResult.AccountNotMatched, engine.register("invalid_pref", 10L))
+        assertTrue(gateway.insertedTransactions.isEmpty())
+        assertEquals(2, gateway.pendingItems.size)
+    }
+
+    @Test
+    fun `ambiguous bank name matching multiple accounts returns AccountNotMatched`() = runBlocking {
+        val mellat1 = AccountEntity(
+            id = 1L, name = "بانک ملت حقوق", type = AccountType.BANK, initialBalance = 0L,
+            color = 0, icon = "bank", cardNumber = "6104337811112222"
+        )
+        val mellat2 = AccountEntity(
+            id = 2L, name = "بانک ملت پس‌انداز", type = AccountType.BANK, initialBalance = 0L,
+            color = 0, icon = "bank", cardNumber = "6104337833334444"
+        )
+        val ambiguousSms = pendingSms(hash = "ambiguous_bank", bankName = "بانک ملت", accountIdent = "")
+        val gateway = FakeRegistrationGateway(
+            accounts = mutableListOf(mellat1, mellat2),
+            pendingItems = mutableListOf(ambiguousSms)
+        )
+        val engine = WidgetQuickRegisterEngine(gateway, clock = { fixedNow })
+
+        val result = engine.register("ambiguous_bank", 10L)
+
+        assertEquals(WidgetRegisterResult.AccountNotMatched, result)
+        assertTrue(gateway.insertedTransactions.isEmpty())
     }
 
     @Test

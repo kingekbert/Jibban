@@ -147,6 +147,7 @@ class WidgetCategoryPickerActivity : ComponentActivity() {
                                     is WidgetRegisterResult.Success,
                                     WidgetRegisterResult.Duplicate,
                                     WidgetRegisterResult.Locked,
+                                    WidgetRegisterResult.AccountNotMatched,
                                     WidgetRegisterResult.NotPending -> finish()
                                     else -> {
                                         // Error toast already shown by WidgetQuickRegister

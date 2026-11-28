@@ -33,6 +33,7 @@ sealed class WidgetRegisterResult {
     data object InvalidInput : WidgetRegisterResult()
     data object InvalidCategory : WidgetRegisterResult()
     data object NoAccountAvailable : WidgetRegisterResult()
+    data object AccountNotMatched : WidgetRegisterResult()
     data object InProgress : WidgetRegisterResult()
     data class Failed(val reason: String? = null) : WidgetRegisterResult()
 }
@@ -137,7 +138,7 @@ class WidgetQuickRegisterEngine(
             val rawNote = parsed.rawDescription?.trim().orEmpty()
             val note = if (rawNote == "برداشت" || rawNote == "واریز") "" else rawNote
 
-            // 7. Resolve & validate an existing Account in the database
+            // 7. Resolve & strictly validate a reliable existing Account in the database
             val allAccounts = gateway.getAllAccounts()
             if (allAccounts.isEmpty()) {
                 return WidgetRegisterResult.NoAccountAvailable
@@ -148,7 +149,7 @@ class WidgetQuickRegisterEngine(
                 preferredAccountId = pendingItem.matchedAccountId,
                 accountIdent = accountIdent,
                 bankName = bankName
-            ) ?: return WidgetRegisterResult.NoAccountAvailable
+            ) ?: return WidgetRegisterResult.AccountNotMatched
 
             // 8. Resolve & strictly validate Category compatibility with txType
             val allCategories = gateway.getAllCategories()
@@ -259,29 +260,81 @@ class WidgetQuickRegisterEngine(
         accountIdent: String,
         bankName: String
     ): AccountEntity? {
+        // 1. If a specific preferredAccountId was assigned, strictly require that exact account to exist.
+        // Never reassign to another account if the preferred account was deleted or invalid.
         if (preferredAccountId != null) {
-            allAccounts.find { it.id == preferredAccountId }?.let { return it }
+            if (preferredAccountId <= 0L) return null
+            return allAccounts.find { it.id == preferredAccountId }
         }
+
+        // 2. If an account/card identifier was extracted from the SMS, require an exact unambiguous match.
+        val normalizedIdent = normalizeIdentifier(accountIdent)
         if (accountIdent.isNotBlank()) {
-            allAccounts.find { acc ->
-                (acc.cardNumber != null && acc.cardNumber.contains(accountIdent)) ||
-                    (acc.shabaNumber != null && acc.shabaNumber.contains(accountIdent)) ||
-                    acc.name.contains(accountIdent)
-            }?.let { return it }
+            if (normalizedIdent.length < 3 && accountIdent.length < 3) {
+                return null
+            }
+            val identMatches = allAccounts.filter { acc ->
+                val cardNorm = normalizeIdentifier(acc.cardNumber.orEmpty())
+                val shabaNorm = normalizeIdentifier(acc.shabaNumber.orEmpty())
+                val nameNorm = acc.name.trim()
+                (normalizedIdent.length >= 3 && cardNorm.isNotEmpty() && cardNorm.contains(normalizedIdent)) ||
+                    (normalizedIdent.length >= 3 && shabaNorm.isNotEmpty() && shabaNorm.contains(normalizedIdent)) ||
+                    (accountIdent.length >= 3 && nameNorm.contains(accountIdent, ignoreCase = true))
+            }
+            return identMatches.singleOrNull()
         }
-        if (bankName.isNotBlank()) {
-            allAccounts.find { acc ->
-                acc.name.contains(bankName, ignoreCase = true) ||
-                    bankName.contains(acc.name, ignoreCase = true) ||
-                    (bankName.contains("ملی") && acc.name.contains("ملی")) ||
-                    (bankName.contains("رسالت") && acc.name.contains("رسالت")) ||
-                    (bankName.contains("تجارت") && acc.name.contains("تجارت")) ||
-                    (bankName.contains("ملت") && acc.name.contains("ملت")) ||
-                    (bankName.contains("سپه") && acc.name.contains("سپه")) ||
-                    (bankName.contains("صادرات") && acc.name.contains("صادرات"))
-            }?.let { return it }
+
+        // 3. If no account identifier exists, allow reliable unambiguous matching by known bank name only.
+        val cleanedBankName = bankName.trim()
+        if (cleanedBankName.isNotBlank() && !isGenericBankLabel(cleanedBankName)) {
+            val bankMatches = allAccounts.filter { acc ->
+                isReliableBankMatch(accountName = acc.name, bankName = cleanedBankName)
+            }
+            return bankMatches.singleOrNull()
         }
-        return allAccounts.firstOrNull()
+
+        // 4. Never fall back to an arbitrary account (such as allAccounts.firstOrNull()).
+        return null
+    }
+
+    private fun normalizeIdentifier(value: String): String {
+        if (value.isBlank()) return ""
+        val sb = StringBuilder(value.length)
+        for (ch in value) {
+            when (ch) {
+                in '0'..'9' -> sb.append(ch)
+                in '۰'..'۹' -> sb.append(('0'.code + (ch.code - '۰'.code)).toChar())
+                in '٠'..'٩' -> sb.append(('0'.code + (ch.code - '٠'.code)).toChar())
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun isGenericBankLabel(label: String): Boolean {
+        val normalized = label.trim().lowercase()
+        return normalized.isEmpty() || normalized == "بانک" || normalized == "bank" || normalized == "حساب"
+    }
+
+    private fun isReliableBankMatch(accountName: String, bankName: String): Boolean {
+        val accName = accountName.trim()
+        if (accName.isBlank() || isGenericBankLabel(accName)) return false
+
+        val normalizedAcc = stripBankPrefix(accName)
+        val normalizedBank = stripBankPrefix(bankName)
+        if (normalizedAcc.length < 2 || normalizedBank.length < 2) return false
+
+        return normalizedAcc.equals(normalizedBank, ignoreCase = true) ||
+            normalizedAcc.contains(normalizedBank, ignoreCase = true) ||
+            normalizedBank.contains(normalizedAcc, ignoreCase = true)
+    }
+
+    private fun stripBankPrefix(name: String): String {
+        return name.trim()
+            .removePrefix("بانک ")
+            .removePrefix("بانك ")
+            .removePrefix("حساب ")
+            .removePrefix("کارت ")
+            .trim()
     }
 }
 
@@ -302,6 +355,15 @@ object WidgetQuickRegister {
     fun openAppForUnlock(context: Context) {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        context.startActivity(intent)
+    }
+
+    fun openAppForAccountSelection(context: Context) {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("extra_auto_scan", true)
+            putExtra("navigate_to", "widget_scan")
         }
         context.startActivity(intent)
     }
@@ -428,6 +490,12 @@ object WidgetQuickRegister {
                 WidgetStatusHelper.updateAllWidgets(appContext)
                 Handler(Looper.getMainLooper()).post {
                     openAppForUnlock(appContext)
+                }
+            }
+            WidgetRegisterResult.AccountNotMatched -> {
+                showToast(appContext, "حساب بانکی این پیامک شناسایی نشد — لطفاً در برنامه انتخاب کنید")
+                Handler(Looper.getMainLooper()).post {
+                    openAppForAccountSelection(appContext)
                 }
             }
             WidgetRegisterResult.InProgress -> {
