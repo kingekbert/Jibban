@@ -20,9 +20,11 @@ object Constants {
     const val KEY_PERIODIC_SMS_SCAN_INTERVAL_HOURS = "key_periodic_sms_scan_interval_hours"
     const val KEY_NOTIFIED_SMS_HASHES = "key_notified_sms_hashes"
     const val KEY_BALANCE_HIDDEN = "key_balance_hidden"
+    const val KEY_SMS_SCAN_DAYS = "key_sms_scan_days"
 
     // Default Values
     const val DEFAULT_ACCOUNT_ID = 1L
     const val DEFAULT_LOCK_GRACE_MS = 30_000L
     const val DEFAULT_PERIODIC_SMS_SCAN_HOURS = 2
+    const val DEFAULT_SMS_SCAN_DAYS = 30
 }

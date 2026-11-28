@@ -15,7 +15,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,10 +32,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -64,6 +62,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.InputChipDefaults
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -83,22 +82,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.local.entity.AccountType
 import com.example.ui.components.AccountIconDisplay
 import com.example.ui.components.AmountInput
 import com.example.ui.components.AppColorPalette
@@ -106,6 +102,10 @@ import com.example.ui.components.AppIconsList
 import com.example.ui.components.BankIconInfo
 import com.example.util.BankLogoBadge
 import com.example.util.BankLogos
+import com.example.util.CardDisplayUtils
+import com.example.util.CardExpiryVisualTransformation
+import com.example.util.CardNumberVisualTransformation
+import com.example.util.ShabaVisualTransformation
 import com.example.util.toPersianDigits
 import java.io.ByteArrayOutputStream
 
@@ -132,6 +132,7 @@ fun AddAccountScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
 
     var cardDetailsExpanded by remember { mutableStateOf(false) }
     var smsSectionExpanded by remember { mutableStateOf(false) }
@@ -201,8 +202,8 @@ fun AddAccountScreen(
         }
     }
 
-    val saveBtnContainer = Color(state.color)
-    val saveBtnContent = if (saveBtnContainer.luminance() > 0.55f) Color.Black else Color.White
+    val saveBtnContainer = MaterialTheme.colorScheme.primary
+    val saveBtnContent = MaterialTheme.colorScheme.onPrimary
 
     Scaffold(
         topBar = {
@@ -273,6 +274,10 @@ fun AddAccountScreen(
                         .testTag("account_name_input"),
                     placeholder = { Text("مثال: بانک ملی، کیف پول") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(
+                        onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                    ),
                     shape = RoundedCornerShape(12.dp)
                 )
             }
@@ -323,12 +328,12 @@ fun AddAccountScreen(
                                 modifier = Modifier
                                     .size(40.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(state.color)),
+                                    .background(MaterialTheme.colorScheme.primary),
                                 contentAlignment = Alignment.Center
                             ) {
                                 AccountIconDisplay(
                                     iconName = state.icon,
-                                    tint = saveBtnContent,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
                                     fontSize = 12.sp
                                 )
                             }
@@ -346,7 +351,7 @@ fun AddAccountScreen(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "ظاهر حساب (لوگو، آیکون و رنگ)",
+                                    text = "لوگو و آیکون حساب",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -354,8 +359,8 @@ fun AddAccountScreen(
                             val appearanceSummary = when {
                                 state.logoImage != null -> "تصویر سفارشی از گالری"
                                 !state.isNoLogo && detectedBank != null -> "بانک ${detectedBank.namePersian}"
-                                state.isNoLogo -> "آیکون و رنگ انتخابی"
-                                else -> "تشخیص هوشمند لوگو و رنگ"
+                                state.isNoLogo -> "آیکون انتخابی"
+                                else -> "تشخیص هوشمند لوگو"
                             }
                             Text(
                                 text = appearanceSummary,
@@ -364,12 +369,6 @@ fun AddAccountScreen(
                             )
                         }
 
-                        Box(
-                            modifier = Modifier
-                                .size(18.dp)
-                                .clip(CircleShape)
-                                .background(Color(state.color))
-                        )
                         Icon(
                             imageVector = if (appearanceExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                             contentDescription = if (appearanceExpanded) "بستن" else "باز کردن",
@@ -462,7 +461,6 @@ fun AddAccountScreen(
                                         selected = isSelected,
                                         onClick = {
                                             viewModel.setLogoResName(bank.id)
-                                            viewModel.setColor(bank.color.toInt())
                                         },
                                         label = { Text(bank.namePersian, fontSize = 12.sp) },
                                         leadingIcon = {
@@ -501,57 +499,6 @@ fun AddAccountScreen(
                                                 )
                                             }
                                         )
-                                    }
-                                }
-                            }
-
-                            // Color Picker
-                            Text(
-                                text = "رنگ حساب",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            LazyRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                itemsIndexed(AccountColorPalette, key = { idx, color -> "${idx}_${color.toArgb()}" }) { idx, color ->
-                                    val colorArgb = color.toArgb()
-                                    val isSelected = state.color == colorArgb
-                                    val checkTint = if (color.luminance() > 0.55f) Color.Black else Color.White
-
-                                    Box(
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clip(CircleShape)
-                                            .semantics {
-                                                contentDescription = "رنگ ${(idx + 1).toPersianDigits()}"
-                                                selected = isSelected
-                                            }
-                                            .clickable(role = Role.RadioButton) { viewModel.setColor(colorArgb) },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(40.dp)
-                                                .clip(CircleShape)
-                                                .background(color)
-                                                .border(
-                                                    width = if (isSelected) 3.dp else 0.dp,
-                                                    color = if (isSelected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
-                                                    shape = CircleShape
-                                                ),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (isSelected) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Check,
-                                                    contentDescription = "انتخاب‌شده",
-                                                    tint = checkTint,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -598,7 +545,7 @@ fun AddAccountScreen(
                                             fontWeight = FontWeight.Bold
                                         )
                                         val filledHint = when {
-                                            state.cardNumber.length >= 4 -> "کارت ****${state.cardNumber.takeLast(4).toPersianDigits()}"
+                                            state.cardNumber.length >= 4 -> "کارت ${CardDisplayUtils.formatMaskedCard(state.cardNumber)}"
                                             state.shabaNumber.isNotBlank() -> "شماره شبا ثبت شده"
                                             else -> "شماره کارت، شبا و تاریخ انقضا"
                                         }
@@ -627,16 +574,36 @@ fun AddAccountScreen(
                                         .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
+                                    val ltrTabularStyle = LocalTextStyle.current.copy(
+                                        textDirection = TextDirection.Ltr,
+                                        fontFeatureSettings = "tnum"
+                                    )
                                     OutlinedTextField(
                                         value = state.cardNumber,
-                                        onValueChange = {
-                                            if (it.length <= 16 && it.all { c -> c.isDigit() }) viewModel.setCardNumber(it)
+                                        onValueChange = { input ->
+                                            val normalized = normalizeInputDigits(input).take(16)
+                                            viewModel.setCardNumber(normalized)
                                         },
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("account_card_number_input"),
                                         label = { Text("شماره کارت (۱۶ رقم)") },
-                                        placeholder = { Text("۶۰۳۷۹۹۷۵۱۲۳۴۵۶۷۸") },
+                                        placeholder = {
+                                            Text(
+                                                text = "۶۰۳۷ ۹۹۷۵ ۱۲۳۴ ۵۶۷۸",
+                                                style = ltrTabularStyle
+                                            )
+                                        },
+                                        textStyle = ltrTabularStyle,
+                                        visualTransformation = remember { CardNumberVisualTransformation() },
                                         singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Number,
+                                            imeAction = ImeAction.Next
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                                        ),
                                         shape = RoundedCornerShape(12.dp)
                                     )
 
@@ -646,21 +613,59 @@ fun AddAccountScreen(
                                     ) {
                                         OutlinedTextField(
                                             value = state.shabaNumber,
-                                            onValueChange = { viewModel.setShabaNumber(it) },
-                                            modifier = Modifier.weight(1.5f),
+                                            onValueChange = { input ->
+                                                val normalized = normalizeShabaInput(input).take(26)
+                                                viewModel.setShabaNumber(normalized)
+                                            },
+                                            modifier = Modifier
+                                                .weight(1.5f)
+                                                .testTag("account_shaba_input"),
                                             label = { Text("شماره شبا") },
-                                            placeholder = { Text("IR000000000000000000000000") },
+                                            placeholder = {
+                                                Text(
+                                                    text = "IR۰۰۰۰۰۰۰۰۰۰۰۰۰۰۰۰۰۰۰۰۰۰۰۰",
+                                                    style = ltrTabularStyle
+                                                )
+                                            },
+                                            textStyle = ltrTabularStyle,
+                                            visualTransformation = remember { ShabaVisualTransformation() },
                                             singleLine = true,
+                                            keyboardOptions = KeyboardOptions(
+                                                keyboardType = KeyboardType.Ascii,
+                                                imeAction = ImeAction.Next
+                                            ),
+                                            keyboardActions = KeyboardActions(
+                                                onNext = { focusManager.moveFocus(FocusDirection.Next) }
+                                            ),
                                             shape = RoundedCornerShape(12.dp)
                                         )
 
                                         OutlinedTextField(
                                             value = state.cardExpiry,
-                                            onValueChange = { viewModel.setCardExpiry(it) },
-                                            modifier = Modifier.weight(1f),
+                                            onValueChange = { input ->
+                                                val normalized = normalizeInputDigits(input).take(4)
+                                                viewModel.setCardExpiry(normalized)
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("account_card_expiry_input"),
                                             label = { Text("انقضا") },
-                                            placeholder = { Text("۰۴/۰۸") },
+                                            placeholder = {
+                                                Text(
+                                                    text = "۰۴/۰۸",
+                                                    style = ltrTabularStyle
+                                                )
+                                            },
+                                            textStyle = ltrTabularStyle,
+                                            visualTransformation = remember { CardExpiryVisualTransformation() },
                                             singleLine = true,
+                                            keyboardOptions = KeyboardOptions(
+                                                keyboardType = KeyboardType.Number,
+                                                imeAction = ImeAction.Done
+                                            ),
+                                            keyboardActions = KeyboardActions(
+                                                onDone = { focusManager.clearFocus() }
+                                            ),
                                             shape = RoundedCornerShape(12.dp)
                                         )
                                     }
@@ -891,5 +896,25 @@ fun AddAccountScreen(
                 viewModel.setShowManualSenderDialog(false)
             }
         )
+    }
+}
+
+private fun normalizeInputDigits(input: String): String = buildString {
+    for (ch in input) {
+        when (ch) {
+            in '0'..'9' -> append(ch)
+            in '۰'..'۹' -> append(('0'.code + (ch.code - '۰'.code)).toChar())
+            in '٠'..'٩' -> append(('0'.code + (ch.code - '٠'.code)).toChar())
+        }
+    }
+}
+
+private fun normalizeShabaInput(input: String): String = buildString {
+    for (ch in input.uppercase()) {
+        when (ch) {
+            in '0'..'9', in 'A'..'Z' -> append(ch)
+            in '۰'..'۹' -> append(('0'.code + (ch.code - '۰'.code)).toChar())
+            in '٠'..'٩' -> append(('0'.code + (ch.code - '٠'.code)).toChar())
+        }
     }
 }

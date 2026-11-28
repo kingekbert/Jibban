@@ -3,11 +3,14 @@
     android:id="@+id/widget_container"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/widget_background"
+    android:background="@drawable/widget_bg_light"
     android:orientation="vertical"
-    android:padding="10dp">
+    android:paddingStart="12dp"
+    android:paddingTop="10dp"
+    android:paddingEnd="12dp"
+    android:paddingBottom="10dp">
 
-    <!-- Header: App Name, Subtitle & Theme Toggle -->
+    <!-- Unified Compact Header: Brand + Inline Status + Pill Scan Action -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -19,101 +22,101 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:clickable="true"
+            android:focusable="true"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <ImageView
-                android:layout_width="18dp"
-                android:layout_height="18dp"
-                android:src="@drawable/ic_widget_brand"
-                android:contentDescription="@string/app_name" />
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:contentDescription="@string/app_name"
+                android:src="@drawable/ic_widget_brand" />
 
-            <TextView
-                android:id="@+id/widget_tv_title"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:text="@string/app_name"
-                android:textColor="@color/widget_title_color"
-                android:textSize="13.5sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/widget_tv_subtitle"
-                android:layout_width="wrap_content"
+            <LinearLayout
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="اسکن پیامک‌ها"
-                android:textColor="@color/widget_subtitle_color"
-                android:textSize="10.5sp" />
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/widget_tv_title"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="@string/app_name"
+                    android:textColor="#FF145A32"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/widget_tv_status"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="هنوز اسکن نشده"
+                    android:textColor="#FF5F6962"
+                    android:textSize="9.5sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Compact Pill Scan Action -->
+        <LinearLayout
+            android:id="@+id/widget_btn_scan"
+            android:layout_width="wrap_content"
+            android:layout_height="30dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/widget_btn_scan_bg"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingStart="10dp"
+            android:paddingEnd="11dp">
+
+            <ImageView
+                android:layout_width="14dp"
+                android:layout_height="14dp"
+                android:contentDescription="اسکن پیامک‌ها"
+                android:src="@drawable/ic_widget_refresh" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:text="اسکن"
+                android:textColor="#FFFFFFFF"
+                android:textSize="11sp"
+                android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Scan Trigger Button (Works 100% in background on home screen) -->
-    <LinearLayout
-        android:id="@+id/widget_btn_scan"
-        android:layout_width="match_parent"
-        android:layout_height="34dp"
-        android:layout_marginTop="5dp"
-        android:background="@drawable/widget_btn_scan_bg"
-        android:clickable="true"
-        android:focusable="true"
-        android:gravity="center"
-        android:orientation="horizontal"
-        android:paddingStart="12dp"
-        android:paddingEnd="12dp">
-
-        <ImageView
-            android:layout_width="16dp"
-            android:layout_height="16dp"
-            android:src="@drawable/ic_widget_sms"
-            android:contentDescription="اسکن پیامک‌ها" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:text="اسکن پیامک‌ها"
-            android:textColor="@color/widget_btn_text"
-            android:textSize="12sp"
-            android:textStyle="bold" />
-    </LinearLayout>
-
-    <!-- Status Text Below Button -->
-    <TextView
-        android:id="@+id/widget_tv_status"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
-        android:layout_marginBottom="3dp"
-        android:ellipsize="end"
-        android:gravity="center"
-        android:maxLines="1"
-        android:text="هنوز اسکن نشده"
-        android:textColor="@color/widget_status_color"
-        android:textSize="10sp" />
-
-    <!-- ViewFlipper for Single Latest Transaction Card (animates when item changes) -->
+    <!-- Single Transaction Card (Animated ViewFlipper) -->
     <ViewFlipper
         android:id="@+id/widget_card_flipper"
         android:layout_width="match_parent"
         android:layout_height="0dp"
+        android:layout_marginTop="8dp"
         android:layout_weight="1"
         android:inAnimation="@android:anim/fade_in"
         android:outAnimation="@android:anim/fade_out">
 
-        <!-- Single Transaction Card -->
         <LinearLayout
             android:id="@+id/widget_card_single_transaction"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="@drawable/widget_item_background"
+            android:background="@drawable/widget_item_bg_light"
+            android:gravity="center_vertical"
             android:orientation="vertical"
-            android:padding="8dp">
+            android:paddingStart="10dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="8dp">
 
-            <!-- Top Row: Bank Logo + Amount + Date/Time + Counter Badge -->
+            <!-- Transaction Summary Header -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -125,9 +128,9 @@
                     android:layout_width="34dp"
                     android:layout_height="34dp"
                     android:layout_marginEnd="8dp"
-                    android:src="@drawable/ic_bank_default"
+                    android:contentDescription="لوگوی بانک"
                     android:scaleType="fitCenter"
-                    android:contentDescription="لوگوی بانک" />
+                    android:src="@drawable/ic_bank_default" />
 
                 <LinearLayout
                     android:layout_width="0dp"
@@ -137,233 +140,263 @@
 
                     <TextView
                         android:id="@+id/tv_widget_tx_amount"
-                        android:layout_width="wrap_content"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="۵۰۰,۰۰۰ ریال"
-                        android:textColor="@color/widget_expense_color"
-                        android:textSize="14.5sp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="−۵۰۰,۰۰۰ ریال"
+                        android:textColor="#FFC62828"
+                        android:textSize="15sp"
                         android:textStyle="bold" />
 
                     <TextView
                         android:id="@+id/tv_widget_tx_datetime"
-                        android:layout_width="wrap_content"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="1dp"
-                        android:text="امروز — ۱۴:۳۰"
-                        android:textColor="@color/widget_status_color"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="بانک تجارت · امروز ۱۴:۳۰"
+                        android:textColor="#FF5F6962"
                         android:textSize="10sp" />
                 </LinearLayout>
 
-                <!-- Navigation & Counter Controls -->
+                <!-- Minimal Vector Stepper Pill (Only shown when > 1 item) -->
                 <LinearLayout
                     android:id="@+id/widget_nav_container"
                     android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
+                    android:layout_height="28dp"
                     android:layout_marginStart="6dp"
+                    android:background="@drawable/widget_nav_pill_bg_light"
                     android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                    android:orientation="horizontal"
+                    android:paddingStart="2dp"
+                    android:paddingEnd="2dp">
 
-                    <!-- Prev Transaction Button (▶) -->
-                    <TextView
+                    <ImageView
                         android:id="@+id/btn_widget_prev_tx"
-                        android:layout_width="26dp"
-                        android:layout_height="26dp"
-                        android:background="@drawable/widget_cat_more_btn_bg"
-                        android:gravity="center"
-                        android:text="▶"
-                        android:textColor="@color/widget_title_color"
-                        android:textSize="11sp"
-                        android:textStyle="bold"
-                        android:contentDescription="تراکنش قبلی" />
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:clickable="true"
+                        android:contentDescription="تراکنش قبلی"
+                        android:focusable="true"
+                        android:padding="4dp"
+                        android:src="@drawable/ic_widget_chevron_prev" />
 
-                    <!-- Counter Badge (e.g. ۱ از ۳) -->
                     <TextView
                         android:id="@+id/tv_widget_tx_counter"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="4dp"
-                        android:layout_marginEnd="4dp"
-                        android:background="@drawable/widget_badge_bg"
-                        android:paddingStart="6dp"
-                        android:paddingTop="2dp"
-                        android:paddingEnd="6dp"
-                        android:paddingBottom="2dp"
-                        android:text="۱ از ۳"
-                        android:textColor="@color/widget_title_color"
-                        android:textSize="10sp"
+                        android:paddingStart="3dp"
+                        android:paddingEnd="3dp"
+                        android:text="۱/۳"
+                        android:textColor="#FF145A32"
+                        android:textSize="10.5sp"
                         android:textStyle="bold" />
 
-                    <!-- Next Transaction Button (◀) -->
-                    <TextView
+                    <ImageView
                         android:id="@+id/btn_widget_next_tx"
-                        android:layout_width="26dp"
-                        android:layout_height="26dp"
-                        android:background="@drawable/widget_cat_more_btn_bg"
-                        android:gravity="center"
-                        android:text="◀"
-                        android:textColor="@color/widget_title_color"
-                        android:textSize="11sp"
-                        android:textStyle="bold"
-                        android:contentDescription="تراکنش بعدی" />
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:clickable="true"
+                        android:contentDescription="تراکنش بعدی"
+                        android:focusable="true"
+                        android:padding="4dp"
+                        android:src="@drawable/ic_widget_chevron_next" />
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- Middle Row: SMS Description / Note snippet -->
+            <!-- Optional Clean Note (Hidden when no genuine description exists) -->
             <TextView
                 android:id="@+id/tv_widget_tx_note"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_marginTop="4dp"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="خرید از فروشگاه"
-                android:textColor="@color/widget_subtitle_color"
-                android:textSize="10.5sp" />
+                android:text=""
+                android:textColor="#FF5F6962"
+                android:textSize="10.5sp"
+                android:visibility="gone" />
 
-            <!-- Bottom Row: Category Quick Buttons in a Single Comfortable Row -->
+            <!-- 2x3 Spacious Category Pill Grid (No robotic pagination button!) -->
             <LinearLayout
                 android:id="@+id/widget_cat_buttons_container"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="5dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:layout_marginTop="7dp"
+                android:orientation="vertical">
 
-                <TextView
-                    android:id="@+id/btn_cat_1"
-                    android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_marginStart="2dp"
-                    android:layout_marginEnd="2dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/widget_cat_btn_bg"
-                    android:ellipsize="end"
-                    android:gravity="center"
-                    android:maxLines="1"
-                    android:paddingStart="4dp"
-                    android:paddingEnd="4dp"
-                    android:text="خوراک"
-                    android:textColor="@color/widget_cat_btn_text"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
+                <!-- Row 1: Top 3 Categories -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
 
-                <TextView
-                    android:id="@+id/btn_cat_2"
-                    android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_marginStart="2dp"
-                    android:layout_marginEnd="2dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/widget_cat_btn_bg"
-                    android:ellipsize="end"
-                    android:gravity="center"
-                    android:maxLines="1"
-                    android:paddingStart="4dp"
-                    android:paddingEnd="4dp"
-                    android:text="حمل‌ونقل"
-                    android:textColor="@color/widget_cat_btn_text"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/btn_cat_1"
+                        android:layout_width="0dp"
+                        android:layout_height="32dp"
+                        android:layout_marginEnd="5dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/widget_cat_btn_bg_light"
+                        android:clickable="true"
+                        android:ellipsize="end"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:maxLines="1"
+                        android:paddingStart="6dp"
+                        android:paddingEnd="6dp"
+                        android:text="خوراک"
+                        android:textColor="#FF145A32"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/btn_cat_3"
-                    android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_marginStart="2dp"
-                    android:layout_marginEnd="2dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/widget_cat_btn_bg"
-                    android:ellipsize="end"
-                    android:gravity="center"
-                    android:maxLines="1"
-                    android:paddingStart="4dp"
-                    android:paddingEnd="4dp"
-                    android:text="خرید"
-                    android:textColor="@color/widget_cat_btn_text"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/btn_cat_2"
+                        android:layout_width="0dp"
+                        android:layout_height="32dp"
+                        android:layout_marginEnd="5dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/widget_cat_btn_bg_light"
+                        android:clickable="true"
+                        android:ellipsize="end"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:maxLines="1"
+                        android:paddingStart="6dp"
+                        android:paddingEnd="6dp"
+                        android:text="حمل‌ونقل"
+                        android:textColor="#FF145A32"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/btn_cat_4"
-                    android:layout_width="0dp"
-                    android:layout_height="36dp"
-                    android:layout_marginStart="2dp"
-                    android:layout_marginEnd="2dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/widget_cat_btn_bg"
-                    android:ellipsize="end"
-                    android:gravity="center"
-                    android:maxLines="1"
-                    android:paddingStart="4dp"
-                    android:paddingEnd="4dp"
-                    android:text="قبوض"
-                    android:textColor="@color/widget_cat_btn_text"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/btn_cat_3"
+                        android:layout_width="0dp"
+                        android:layout_height="32dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/widget_cat_btn_bg_light"
+                        android:clickable="true"
+                        android:ellipsize="end"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:maxLines="1"
+                        android:paddingStart="6dp"
+                        android:paddingEnd="6dp"
+                        android:text="خرید"
+                        android:textColor="#FF145A32"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
 
-                <!-- Pagination Switcher Button (e.g. ◀ or ▶ to flip to next 4 categories) -->
-                <TextView
-                    android:id="@+id/btn_cat_page"
-                    android:layout_width="32dp"
-                    android:layout_height="36dp"
-                    android:layout_marginStart="2dp"
-                    android:layout_marginEnd="2dp"
-                    android:background="@drawable/widget_cat_more_btn_bg"
-                    android:gravity="center"
-                    android:text="◀"
-                    android:textColor="@color/widget_cat_more_btn_text"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
+                <!-- Row 2: Categories 4-5 + All Categories Sheet -->
+                <LinearLayout
+                    android:id="@+id/widget_cat_row_2"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="5dp"
+                    android:orientation="horizontal">
 
-                <!-- Always Present: "سایر..." Button -->
-                <TextView
-                    android:id="@+id/btn_cat_more"
-                    android:layout_width="wrap_content"
-                    android:layout_height="36dp"
-                    android:layout_marginStart="2dp"
-                    android:layout_marginEnd="2dp"
-                    android:minWidth="52dp"
-                    android:background="@drawable/widget_cat_more_btn_bg"
-                    android:gravity="center"
-                    android:maxLines="1"
-                    android:paddingStart="6dp"
-                    android:paddingEnd="6dp"
-                    android:text="سایر..."
-                    android:textColor="@color/widget_cat_more_btn_text"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/btn_cat_4"
+                        android:layout_width="0dp"
+                        android:layout_height="32dp"
+                        android:layout_marginEnd="5dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/widget_cat_btn_bg_light"
+                        android:clickable="true"
+                        android:ellipsize="end"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:maxLines="1"
+                        android:paddingStart="6dp"
+                        android:paddingEnd="6dp"
+                        android:text="قبوض"
+                        android:textColor="#FF145A32"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btn_cat_5"
+                        android:layout_width="0dp"
+                        android:layout_height="32dp"
+                        android:layout_marginEnd="5dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/widget_cat_btn_bg_light"
+                        android:clickable="true"
+                        android:ellipsize="end"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:maxLines="1"
+                        android:paddingStart="6dp"
+                        android:paddingEnd="6dp"
+                        android:text="درمان"
+                        android:textColor="#FF145A32"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btn_cat_more"
+                        android:layout_width="0dp"
+                        android:layout_height="32dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/widget_cat_more_btn_bg_light"
+                        android:clickable="true"
+                        android:ellipsize="end"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:maxLines="1"
+                        android:paddingStart="6dp"
+                        android:paddingEnd="6dp"
+                        android:text="همه دسته‌ها"
+                        android:textColor="#FF3D4540"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
             </LinearLayout>
         </LinearLayout>
     </ViewFlipper>
 
-    <!-- Empty State View on Home Screen -->
+    <!-- Clean Empty State -->
     <LinearLayout
         android:id="@+id/widget_empty_view"
         android:layout_width="match_parent"
         android:layout_height="0dp"
+        android:layout_marginTop="8dp"
         android:layout_weight="1"
+        android:background="@drawable/widget_item_bg_light"
         android:gravity="center"
         android:orientation="vertical"
-        android:padding="8dp">
+        android:padding="12dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/iv_widget_empty_icon"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:contentDescription="وضعیت"
+            android:src="@drawable/ic_widget_check" />
 
         <TextView
             android:id="@+id/widget_tv_empty_title"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
             android:gravity="center"
-            android:text="همه پیامک‌های ۷ روز گذشته ثبت شده‌اند ✅"
-            android:textColor="@color/widget_income_color"
-            android:textSize="12sp"
+            android:text="همه تراکنش‌ها ثبت شده‌اند"
+            android:textColor="#FF145A32"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/widget_tv_empty_sub"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="3dp"
+            android:layout_marginTop="2dp"
             android:gravity="center"
-            android:text="هیچ تراکنش ثبت‌نشده‌ای در ۷ روز اخیر یافت نشد."
-            android:textColor="@color/widget_status_color"
+            android:text="برای بررسی پیامک‌های جدید دکمه اسکن را بزنید"
+            android:textColor="#FF5F6962"
             android:textSize="10.5sp" />
     </LinearLayout>
 

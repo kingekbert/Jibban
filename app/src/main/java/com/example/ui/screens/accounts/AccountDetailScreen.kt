@@ -43,6 +43,8 @@ import com.example.ui.theme.expenseColor
 import com.example.ui.theme.incomeColor
 import com.example.util.AmountFormatter
 import com.example.util.BankLogoBadge
+import com.example.util.BankLogos
+import com.example.util.CardDisplayUtils
 import com.example.util.DateFormatter
 import com.example.util.toPersianDigits
 
@@ -70,6 +72,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import com.example.ui.components.rememberAnimatedAmount
 import kotlinx.coroutines.launch
@@ -89,7 +92,12 @@ fun AccountDetailScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val accountWithBalance = state.accountWithBalance
     val account = accountWithBalance?.account
-    val accountColor = account?.color?.let { Color(it) } ?: MaterialTheme.colorScheme.primary
+    val detectedBank = account?.let {
+        BankLogos.getBankById(it.logoResName) ?: BankLogos.detectBank(it.cardNumber, it.name)
+    }
+    val accountColor = detectedBank?.color?.let { Color(it) }
+        ?: account?.color?.let { Color(it) }
+        ?: MaterialTheme.colorScheme.primary
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -209,7 +217,7 @@ fun AccountDetailScreen(
                                         .padding(12.dp)
                                 ) {
                                     if (!account.cardNumber.isNullOrBlank()) {
-                                        val formattedCard = account.cardNumber.chunked(4).joinToString(" - ").toPersianDigits()
+                                        val formattedCard = CardDisplayUtils.formatFullCard(account.cardNumber)
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -217,7 +225,15 @@ fun AccountDetailScreen(
                                         ) {
                                             Text("شماره کارت:", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.8f))
                                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(formattedCard, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                                                Text(
+                                                    text = formattedCard,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontFeatureSettings = "tnum",
+                                                        textDirection = TextDirection.Ltr
+                                                    ),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White
+                                                )
                                                 IconButton(
                                                     onClick = {
                                                         copyToClipboard(
@@ -251,8 +267,10 @@ fun AccountDetailScreen(
                                                 horizontalArrangement = Arrangement.End
                                             ) {
                                                 Text(
-                                                    text = account.shabaNumber.toPersianDigits(),
-                                                    style = MaterialTheme.typography.bodySmall,
+                                                    text = CardDisplayUtils.formatShaba(account.shabaNumber),
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        textDirection = TextDirection.Ltr
+                                                    ),
                                                     fontWeight = FontWeight.Medium,
                                                     color = Color.White,
                                                     maxLines = 1,

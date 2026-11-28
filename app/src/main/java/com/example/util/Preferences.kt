@@ -79,6 +79,10 @@ class Preferences(private val context: Context) {
             val trimmed = if (value.size > 200) value.toList().takeLast(200).toSet() else value
             prefs.edit().putStringSet(Constants.KEY_NOTIFIED_SMS_HASHES, trimmed).apply()
         }
+
+    var smsScanDays: Int
+        get() = prefs.getInt(Constants.KEY_SMS_SCAN_DAYS, Constants.DEFAULT_SMS_SCAN_DAYS).coerceIn(1, 365)
+        set(value) = prefs.edit().putInt(Constants.KEY_SMS_SCAN_DAYS, value.coerceIn(1, 365)).apply()
 }
 
 object BalancePrivacyState {

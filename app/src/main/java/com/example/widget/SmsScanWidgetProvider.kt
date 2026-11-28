@@ -14,7 +14,6 @@ class SmsScanWidgetProvider : AppWidgetProvider() {
         const val ACTION_TRIGGER_SCAN = "com.example.widget.ACTION_TRIGGER_SCAN"
         const val ACTION_ITEM_CLICK = "com.example.widget.ACTION_ITEM_CLICK"
         const val ACTION_REGISTER_ITEM = "com.example.widget.ACTION_REGISTER_ITEM"
-        const val ACTION_SWITCH_CATEGORY_PAGE = "com.example.widget.ACTION_SWITCH_CATEGORY_PAGE"
         const val ACTION_NEXT_TX = "com.example.widget.ACTION_NEXT_TX"
         const val ACTION_PREV_TX = "com.example.widget.ACTION_PREV_TX"
     }
@@ -26,9 +25,6 @@ class SmsScanWidgetProvider : AppWidgetProvider() {
             }
             ACTION_PREV_TX -> {
                 WidgetStatusHelper.prevTransaction(context)
-            }
-            ACTION_SWITCH_CATEGORY_PAGE -> {
-                WidgetStatusHelper.toggleCategoryPage(context)
             }
             ACTION_TRIGGER_SCAN -> {
                 val pendingResult = goAsync()
@@ -49,7 +45,6 @@ class SmsScanWidgetProvider : AppWidgetProvider() {
                     }
                     context.startActivity(pickerIntent)
                 } else {
-                    // Default to background quick register
                     val pendingResult = goAsync()
                     CoroutineScope(Dispatchers.IO).launch {
                         try {

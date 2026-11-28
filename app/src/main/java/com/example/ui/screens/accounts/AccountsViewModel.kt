@@ -64,6 +64,16 @@ class AccountsViewModel(
         }
     }
 
+    fun reorderAccounts(reordered: List<AccountWithBalance>) {
+        if (reordered.isEmpty()) return
+        val updated = reordered.mapIndexed { index, item ->
+            item.account.copy(sortOrder = index)
+        }
+        viewModelScope.launch {
+            accountRepository.updateAccounts(updated)
+        }
+    }
+
     class Factory(
         private val accountRepository: AccountRepository,
         private val smsPatternRepository: SmsPatternRepository

@@ -86,7 +86,10 @@ class PreConfirmViewModel(
         val finalBankName = targetItem.parsedSms.bankName
         val finalAccountIdent = targetItem.parsedSms.accountIdentifier
         val finalSmsHash = targetItem.smsHash
-        val finalNote = targetItem.parsedSms.rawDescription ?: ""
+        val finalNote = targetItem.parsedSms.rawDescription
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && it != "برداشت" && it != "واریز" }
+            ?: ""
 
         val detectedTransfer = ScanSmsDataHolder.detectedTransfer
         val openAsTransfer = ScanSmsDataHolder.openAsTransfer

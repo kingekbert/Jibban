@@ -75,9 +75,9 @@ class AddAccountViewModel(
                     initialBalance = acc.initialBalance,
                     color = acc.color,
                     icon = acc.icon,
-                    cardNumber = acc.cardNumber ?: "",
-                    shabaNumber = acc.shabaNumber ?: "",
-                    cardExpiry = acc.cardExpiry ?: "",
+                    cardNumber = (acc.cardNumber ?: "").toEnglishDigitsOnly().take(16),
+                    shabaNumber = (acc.shabaNumber ?: "").toNormalizedShaba(),
+                    cardExpiry = (acc.cardExpiry ?: "").toEnglishDigitsOnly().take(4),
                     logoResName = acc.logoResName,
                     logoImage = acc.logoImage,
                     isNoLogo = !hasAnyLogo && acc.logoResName == null,
@@ -95,7 +95,8 @@ class AddAccountViewModel(
         _uiState.value = _uiState.value.copy(
             name = name,
             errorMessage = null,
-            logoResName = detected?.id ?: _uiState.value.logoResName
+            logoResName = detected?.id ?: _uiState.value.logoResName,
+            color = detected?.color?.toInt() ?: _uiState.value.color
         )
     }
 
@@ -121,10 +122,12 @@ class AddAccountViewModel(
     }
 
     fun setLogoResName(logoResName: String?) {
+        val bankColor = BankLogos.getBankById(logoResName)?.color?.toInt() ?: DEFAULT_ACCOUNT_COLOR
         _uiState.value = _uiState.value.copy(
             logoResName = logoResName,
             logoImage = null,
-            isNoLogo = false
+            isNoLogo = false,
+            color = bankColor
         )
     }
 
@@ -140,7 +143,8 @@ class AddAccountViewModel(
         _uiState.value = _uiState.value.copy(
             isNoLogo = noLogo,
             logoResName = if (noLogo) null else _uiState.value.logoResName,
-            logoImage = if (noLogo) null else _uiState.value.logoImage
+            logoImage = if (noLogo) null else _uiState.value.logoImage,
+            color = if (noLogo) DEFAULT_ACCOUNT_COLOR else _uiState.value.color
         )
     }
 
@@ -150,7 +154,8 @@ class AddAccountViewModel(
         } else null
         _uiState.value = _uiState.value.copy(
             cardNumber = cardNumber,
-            logoResName = detected?.id ?: _uiState.value.logoResName
+            logoResName = detected?.id ?: _uiState.value.logoResName,
+            color = detected?.color?.toInt() ?: _uiState.value.color
         )
     }
 
@@ -240,13 +245,16 @@ class AddAccountViewModel(
             }
 
             val finalImage = if (state.isNoLogo) null else state.logoImage
+            val finalColor = BankLogos.getBankById(finalLogo)?.color?.toInt()
+                ?: BankLogos.detectBank(state.cardNumber, state.name)?.color?.toInt()
+                ?: DEFAULT_ACCOUNT_COLOR
 
             val account = AccountEntity(
                 id = state.accountId ?: 0L,
                 name = state.name.trim(),
                 type = state.type,
                 initialBalance = state.initialBalance,
-                color = state.color,
+                color = finalColor,
                 icon = state.icon,
                 cardNumber = state.cardNumber.ifBlank { null },
                 shabaNumber = state.shabaNumber.ifBlank { null },
@@ -283,4 +291,28 @@ class AddAccountViewModel(
             return AddAccountViewModel(editAccountId, accountRepository, accountSmsSenderRepository) as T
         }
     }
+
+    companion object {
+        private const val DEFAULT_ACCOUNT_COLOR = 0xFF1B5E20.toInt()
+    }
 }
+
+private fun String.toEnglishDigitsOnly(): String = buildString {
+    for (ch in this@toEnglishDigitsOnly) {
+        when (ch) {
+            in '0'..'9' -> append(ch)
+            in '۰'..'۹' -> append(('0'.code + (ch.code - '۰'.code)).toChar())
+            in '٠'..'٩' -> append(('0'.code + (ch.code - '٠'.code)).toChar())
+        }
+    }
+}
+
+private fun String.toNormalizedShaba(): String = buildString {
+    for (ch in this@toNormalizedShaba.uppercase()) {
+        when (ch) {
+            in '0'..'9', in 'A'..'Z' -> append(ch)
+            in '۰'..'۹' -> append(('0'.code + (ch.code - '۰'.code)).toChar())
+            in '٠'..'٩' -> append(('0'.code + (ch.code - '٠'.code)).toChar())
+        }
+    }
+}.take(26)

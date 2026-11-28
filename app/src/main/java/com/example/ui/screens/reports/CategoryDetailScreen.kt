@@ -188,77 +188,70 @@ private fun CategoryDetailTransactionItem(
         TransactionType.EXPENSE -> ExpenseColor
         TransactionType.TRANSFER -> MaterialTheme.colorScheme.primary
     }
+    val cleanNote = tx.note?.trim()?.takeIf { it.isNotBlank() && it != "برداشت" && it != "واریز" }
+    val title = cleanNote ?: item.accountName ?: "حساب"
+    val subtitle = buildString {
+        if (cleanNote != null && !item.accountName.isNullOrBlank()) {
+            append(item.accountName)
+            append(" · ")
+        }
+        append(DateFormatter.formatShort(tx.date))
+    }
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(15.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        border = com.example.ui.components.subtleCardBorder(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(horizontal = 13.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(categoryColor.copy(alpha = 0.15f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = getCategoryIcon(item.categoryIcon ?: "more_horiz"),
-                    contentDescription = null,
-                    tint = categoryColor,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+            com.example.util.BankLogoBadge(
+                bankId = item.accountLogo,
+                accountName = item.accountName,
+                cardNumber = item.accountCardNumber,
+                size = 38.dp,
+                shapeRadius = 11.dp
+            )
 
             Spacer(modifier = Modifier.width(12.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
-                val title = if (!tx.note.isNullOrBlank()) tx.note else (item.accountName ?: "حساب")
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    item.accountName?.let { acc ->
-                        Text(
-                            text = acc,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "•",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                    }
-                    Text(
-                        text = DateFormatter.formatLong(tx.date),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             Spacer(modifier = Modifier.width(8.dp))
 
             Text(
-                text = (if (tx.type == TransactionType.EXPENSE) "- " else if (tx.type == TransactionType.INCOME) "+ " else "") +
+                text = (if (tx.type == TransactionType.EXPENSE) "-" else if (tx.type == TransactionType.INCOME) "+" else "") +
                     AmountFormatter.format(tx.amount),
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.Bold,
-                color = typeColor
+                color = typeColor,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

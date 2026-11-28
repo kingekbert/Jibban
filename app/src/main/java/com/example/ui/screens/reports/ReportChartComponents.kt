@@ -44,16 +44,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.mutableStateOf
 import com.example.domain.model.CategorySummary
 import com.example.ui.components.AppSurfaceCard
 import com.example.ui.components.getCategoryIcon
@@ -91,35 +95,38 @@ fun ReportSummaryCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "درآمد کل",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(2.dp))
-                    Text(
+                    AutoShrinkSingleLineAmountText(
                         text = AmountFormatter.format(animatedIncome),
-                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.ExtraBold,
-                        color = incomeTint
+                        baseStyle = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                        color = incomeTint,
+                        textAlign = TextAlign.Start
                     )
                 }
 
-                Column(horizontalAlignment = Alignment.End) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.End
+                ) {
                     Text(
                         text = "هزینه کل",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(2.dp))
-                    Text(
+                    AutoShrinkSingleLineAmountText(
                         text = AmountFormatter.format(animatedExpense),
-                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.ExtraBold,
-                        color = expenseTint
+                        baseStyle = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                        color = expenseTint,
+                        textAlign = TextAlign.End
                     )
                 }
             }
@@ -140,15 +147,54 @@ fun ReportSummaryCard(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Text(
+                Spacer(modifier = Modifier.width(8.dp))
+                AutoShrinkSingleLineAmountText(
                     text = AmountFormatter.format(animatedNet),
-                    style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-                    fontWeight = FontWeight.ExtraBold,
-                    color = if (netBalance >= 0) incomeTint else expenseTint
+                    baseStyle = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                    color = if (netBalance >= 0) incomeTint else expenseTint,
+                    textAlign = TextAlign.End
                 )
             }
         }
     }
+}
+
+@Composable
+private fun AutoShrinkSingleLineAmountText(
+    text: String,
+    baseStyle: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    minFontSize: TextUnit = 9.5.sp,
+    textAlign: TextAlign = TextAlign.Center
+) {
+    val baseSp = if (baseStyle.fontSize != TextUnit.Unspecified) baseStyle.fontSize.value else 16f
+    val initialSp = remember(text.length, baseSp) {
+        when {
+            text.length >= 16 -> (baseSp - 4.5f).coerceAtLeast(minFontSize.value)
+            text.length >= 14 -> (baseSp - 3.5f).coerceAtLeast(minFontSize.value)
+            text.length >= 12 -> (baseSp - 2f).coerceAtLeast(minFontSize.value)
+            else -> baseSp
+        }
+    }
+    var fontSizeSp by remember(text, initialSp) { mutableStateOf(initialSp) }
+
+    Text(
+        text = text,
+        style = baseStyle.copy(fontSize = fontSizeSp.sp),
+        fontWeight = FontWeight.ExtraBold,
+        color = color,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Clip,
+        textAlign = textAlign,
+        onTextLayout = { result ->
+            if ((result.hasVisualOverflow || result.didOverflowWidth) && fontSizeSp > minFontSize.value) {
+                fontSizeSp = (fontSizeSp - 0.8f).coerceAtLeast(minFontSize.value)
+            }
+        },
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -158,8 +204,8 @@ fun DonutChart(
     isExpense: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val baseStrokeWidth = 26.dp
-    val selectedStrokeWidth = 32.dp
+    val baseStrokeWidth = 24.dp
+    val selectedStrokeWidth = 29.dp
     val sweepProgress = remember { Animatable(0f) }
     var selectedSliceIndex by remember(categorySummaries, isExpense) { mutableIntStateOf(-1) }
     val animatedTotal = rememberAnimatedAmount(targetAmount = totalAmount, durationMillis = 560)
@@ -217,6 +263,12 @@ fun DonutChart(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val strokePx = baseStrokeWidth.toPx()
             val activeStrokePx = selectedStrokeWidth.toPx()
+            val inset = activeStrokePx / 2f + 2.dp.toPx()
+            val arcTopLeft = Offset(inset, inset)
+            val arcSize = Size(
+                width = (size.width - inset * 2f).coerceAtLeast(1f),
+                height = (size.height - inset * 2f).coerceAtLeast(1f)
+            )
             var startAngle = -90f
             val progress = sweepProgress.value
             val gapDegrees = if (categorySummaries.size > 1) 2.5f else 0f
@@ -227,6 +279,8 @@ fun DonutChart(
                     startAngle = 0f,
                     sweepAngle = 360f,
                     useCenter = false,
+                    topLeft = arcTopLeft,
+                    size = arcSize,
                     style = Stroke(width = strokePx, cap = StrokeCap.Butt)
                 )
             } else {
@@ -235,6 +289,8 @@ fun DonutChart(
                     startAngle = 0f,
                     sweepAngle = 360f,
                     useCenter = false,
+                    topLeft = arcTopLeft,
+                    size = arcSize,
                     style = Stroke(width = strokePx, cap = StrokeCap.Butt)
                 )
                 categorySummaries.forEachIndexed { idx, summary ->
@@ -248,6 +304,8 @@ fun DonutChart(
                             startAngle = startAngle + (gapDegrees / 2f),
                             sweepAngle = drawSweep,
                             useCenter = false,
+                            topLeft = arcTopLeft,
+                            size = arcSize,
                             style = Stroke(
                                 width = if (isSelected) activeStrokePx else strokePx,
                                 cap = StrokeCap.Butt
@@ -267,7 +325,9 @@ fun DonutChart(
         ) { active ->
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(horizontal = 36.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 36.dp)
             ) {
                 if (active != null) {
                     Text(
@@ -279,33 +339,39 @@ fun DonutChart(
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center
                     )
-                    Text(
+                    AutoShrinkSingleLineAmountText(
                         text = AmountFormatter.format(active.totalAmount, includeCurrency = false),
-                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        baseStyle = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        minFontSize = 9.5.sp
                     )
                     Text(
                         text = "%.1f٪ از کل".format(active.percentage).toPersianDigits(),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 } else {
                     Text(
                         text = if (isExpense) "مجموع هزینه" else "مجموع درآمد",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
                     )
-                    Text(
+                    AutoShrinkSingleLineAmountText(
                         text = AmountFormatter.format(animatedTotal, includeCurrency = false),
-                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.ExtraBold,
-                        color = if (isExpense) expenseTint else incomeTint
+                        baseStyle = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                        color = if (isExpense) expenseTint else incomeTint,
+                        minFontSize = 9.5.sp
                     )
                     Text(
                         text = "ریال",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -662,13 +728,17 @@ fun CategorySummaryItem(
                     Text(
                         text = AmountFormatter.format(summary.totalAmount),
                         style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                     Text(
                         text = percentageText,
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.SemiBold,
-                        color = categoryColor
+                        color = categoryColor,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }

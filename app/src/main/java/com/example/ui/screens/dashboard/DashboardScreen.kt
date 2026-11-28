@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -42,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -50,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -69,6 +72,7 @@ import com.example.ui.theme.goldAccent
 import com.example.ui.theme.incomeColor
 import com.example.ui.theme.transferColor
 import com.example.util.AmountFormatter
+import com.example.util.BalancePrivacyState
 import com.example.util.DateFormatter
 
 @Composable
@@ -85,6 +89,11 @@ fun DashboardScreen(
     onNavigateToEditTransaction: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        BalancePrivacyState.ensureInitialized(context)
+    }
+    val isBalanceHidden by BalancePrivacyState.isBalanceHidden.collectAsStateWithLifecycle()
     val summary by viewModel.uiState.collectAsStateWithLifecycle()
     val recentTransactions = remember(summary.recentTransactions) {
         summary.recentTransactions.take(5)
@@ -94,7 +103,9 @@ fun DashboardScreen(
     }
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -144,7 +155,11 @@ fun DashboardScreen(
 
         // Hero Balance Card
         item {
-            BalanceCard(totalBalance = summary.totalBalance)
+            BalanceCard(
+                totalBalance = summary.totalBalance,
+                isBalanceHidden = isBalanceHidden,
+                onToggleBalanceHidden = { BalancePrivacyState.toggle(context) }
+            )
         }
 
         // Today Summary Cards (semantic theme colors + hairline borders)
@@ -282,6 +297,7 @@ fun DashboardScreen(
                         items(summary.accounts, key = { it.account.id }) { acc ->
                             AccountCard(
                                 accountWithBalance = acc,
+                                isBalanceHidden = isBalanceHidden,
                                 onClick = { onNavigateToAccountDetails(acc.account.id) }
                             )
                         }

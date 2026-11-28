@@ -9,12 +9,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -145,6 +147,7 @@ fun ReportsScreen(
     }
 
     Scaffold(
+        contentWindowInsets = if (state.isFullscreen) WindowInsets.systemBars else WindowInsets(0, 0, 0, 0),
         topBar = {
             if (!state.isFullscreen) {
                 TopAppBar(
@@ -389,7 +392,7 @@ fun ReportsScreen(
                                             categorySummaries = state.categorySummaries,
                                             totalAmount = totalForType,
                                             isExpense = isExpense,
-                                            modifier = Modifier.size(200.dp)
+                                            modifier = Modifier.size(228.dp)
                                         )
                                         ChartLegend(categorySummaries = state.categorySummaries)
                                     }

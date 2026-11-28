@@ -43,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -68,7 +69,11 @@ internal fun PreConfirmTypePickerSheet(
     onSelectType: (TransactionType) -> Unit,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -201,7 +206,11 @@ internal fun PreConfirmAccountPickerSheet(
     onSelectAccount: (Long) -> Unit,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -267,7 +276,7 @@ internal fun PreConfirmAccountPickerSheet(
                                     val last4 = acc.cardNumber?.takeLast(4)?.takeIf { it.isNotBlank() }
                                     if (last4 != null) {
                                         Text(
-                                            text = "شماره کارت: **** ${last4.toPersianDigits()}",
+                                            text = "شماره کارت: ${com.example.util.CardDisplayUtils.formatMaskedCard(last4)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

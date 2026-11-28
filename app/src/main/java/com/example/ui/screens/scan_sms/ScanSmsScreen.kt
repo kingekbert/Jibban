@@ -49,15 +49,17 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -67,6 +69,10 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -294,68 +300,88 @@ fun ScanSmsScreen(
         ) {
             // Item 1: Scan Card (Compact when completed, full when not yet scanned)
             item {
+                val focusManager = LocalFocusManager.current
+                val triggerScan = {
+                    focusManager.clearFocus()
+                    try {
+                        if (state.hasPermission) {
+                            viewModel.scanSms(context.applicationContext)
+                        } else {
+                            permissionLauncher.launch(Manifest.permission.READ_SMS)
+                        }
+                    } catch (e: Throwable) {
+                        Toast.makeText(context, "خطا: ${e.message}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+
                 if (state.isScanCompleted) {
-                    // Compact single-row card after scan
+                    // Compact single-row card after scan with persistent days input
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                        border = subtleCardBorder(),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                val daysOptions = listOf(7, 30, 90)
-                                daysOptions.forEach { days ->
-                                    FilterChip(
-                                        selected = state.selectedDays == days,
-                                        onClick = { viewModel.setSelectedDays(days) },
-                                        label = { Text("$days روز".toPersianDigits(), fontSize = 11.sp) },
-                                        modifier = Modifier.height(32.dp)
+                            OutlinedTextField(
+                                value = state.daysInputText.toPersianDigits(),
+                                onValueChange = { viewModel.onDaysInputChange(it) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("scan_sms_days_compact_input"),
+                                label = { Text("بازه اسکن") },
+                                suffix = {
+                                    Text(
+                                        text = "روز اخیر",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                }
-                            }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                textStyle = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = { triggerScan() }
+                                )
+                            )
 
                             Button(
-                                onClick = {
-                                    try {
-                                        if (state.hasPermission) {
-                                            viewModel.scanSms(context.applicationContext)
-                                        } else {
-                                            permissionLauncher.launch(Manifest.permission.READ_SMS)
-                                        }
-                                    } catch (e: Throwable) {
-                                        Toast.makeText(context, "خطا: ${e.message}", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
+                                onClick = triggerScan,
                                 enabled = !state.isLoading,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                shape = RoundedCornerShape(8.dp)
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.testTag("scan_sms_rescan_button")
                             ) {
                                 if (state.isLoading) {
                                     CircularProgressIndicator(
-                                        modifier = Modifier.size(14.dp),
+                                        modifier = Modifier.size(16.dp),
                                         color = MaterialTheme.colorScheme.onPrimary,
                                         strokeWidth = 2.dp
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("در حال اسکن...", fontSize = 11.sp)
+                                    Text("اسکن...", fontSize = 12.sp)
                                 } else {
                                     Icon(
                                         imageVector = Icons.Default.Refresh,
                                         contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("اسکن مجدد", fontSize = 11.sp)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("اسکن مجدد", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -445,38 +471,52 @@ fun ScanSmsScreen(
                                 textAlign = TextAlign.Center
                             )
 
-                            // Range Selector Chips
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                val daysOptions = listOf(7, 30, 90)
-                                daysOptions.forEach { days ->
-                                    FilterChip(
-                                        selected = state.selectedDays == days,
-                                        onClick = { viewModel.setSelectedDays(days) },
-                                        label = { Text("$days روز گذشته".toPersianDigits()) },
-                                        modifier = Modifier.padding(horizontal = 4.dp)
+                            // Persistent numeric days input field
+                            OutlinedTextField(
+                                value = state.daysInputText.toPersianDigits(),
+                                onValueChange = { viewModel.onDaysInputChange(it) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("scan_sms_days_input"),
+                                label = { Text("بازه زمانی اسکن") },
+                                placeholder = { Text("مثلاً ۳۰") },
+                                suffix = {
+                                    Text(
+                                        text = "روز اخیر",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                }
-                            }
+                                },
+                                supportingText = {
+                                    Text(
+                                        text = "تعداد روز انتخابی برای اسکن‌های بعدی ذخیره می‌شود (۱ تا ۳۶۵ روز)",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                textStyle = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = { triggerScan() }
+                                )
+                            )
 
                             // Scan Action Button
                             Button(
-                                onClick = {
-                                    try {
-                                        if (state.hasPermission) {
-                                            viewModel.scanSms(context.applicationContext)
-                                        } else {
-                                            permissionLauncher.launch(Manifest.permission.READ_SMS)
-                                        }
-                                    } catch (e: Throwable) {
-                                        Toast.makeText(context, "خطا: ${e.message}", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
+                                onClick = triggerScan,
                                 enabled = !state.isLoading,
-                                modifier = Modifier.fillMaxWidth()
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("scan_sms_start_button")
                             ) {
                                 if (state.isLoading) {
                                     CircularProgressIndicator(
@@ -487,7 +527,10 @@ fun ScanSmsScreen(
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text("در حال اسکن و پردازش...")
                                 } else {
-                                    Text(if (state.hasPermission) "شروع اسکن پیامک‌ها" else "درخواست مجوز و اسکن")
+                                    Text(
+                                        text = if (state.hasPermission) "شروع اسکن پیامک‌ها" else "درخواست مجوز و اسکن",
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                         }

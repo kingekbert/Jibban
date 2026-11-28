@@ -13,11 +13,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -107,6 +109,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import com.example.ui.components.EmptyState
 import com.example.ui.components.FilterBottomSheet
 import com.example.ui.components.TransactionCard
@@ -191,8 +194,10 @@ fun TransactionsScreen(
     }
 
     if (showSortBottomSheet) {
+        val sortSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
-            onDismissRequest = { showSortBottomSheet = false }
+            onDismissRequest = { showSortBottomSheet = false },
+            sheetState = sortSheetState
         ) {
             Column(
                 modifier = Modifier
@@ -280,6 +285,7 @@ fun TransactionsScreen(
     }
 
     Scaffold(
+        contentWindowInsets = if (state.isFullscreen) WindowInsets.systemBars else WindowInsets(0, 0, 0, 0),
         topBar = {
             if (!state.isFullscreen) {
                 TopAppBar(

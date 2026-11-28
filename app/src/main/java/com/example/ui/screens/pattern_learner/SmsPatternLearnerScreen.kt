@@ -1,13 +1,12 @@
 package com.example.ui.screens.pattern_learner
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,17 +20,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FilterAltOff
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material3.AlertDialog
@@ -39,8 +40,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -64,25 +63,23 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.local.entity.ExtractedField
 import com.example.data.local.entity.FieldType
 import com.example.data.local.entity.SmsPatternEntity
 import com.example.ui.components.EmptyState
+import com.example.ui.components.subtleCardBorder
 import com.example.ui.theme.ExpenseColor
-import com.example.ui.theme.IncomeColor
 import com.example.util.toPersianDigits
+import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SmsPatternLearnerScreen(
     viewModel: SmsPatternLearnerViewModel,
@@ -93,7 +90,11 @@ fun SmsPatternLearnerScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val clipboardManager = LocalClipboardManager.current
+
     var patternToDelete by remember { mutableStateOf<SmsPatternEntity?>(null) }
+    var selectedTokenIndexForSheet by remember { mutableStateOf<Int?>(null) }
+    var showAdvancedMeta by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.isSuccess) {
         if (state.isSuccess) {
@@ -104,6 +105,19 @@ fun SmsPatternLearnerScreen(
     LaunchedEffect(state.errorMessage) {
         state.errorMessage?.let { msg ->
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    selectedTokenIndexForSheet?.let { idx ->
+        val field = state.extractedFields.getOrNull(idx)
+        if (field != null) {
+            TokenRolePickerSheet(
+                field = field,
+                onRoleSelected = { role ->
+                    viewModel.updateFieldType(idx, role)
+                },
+                onDismiss = { selectedTokenIndexForSheet = null }
+            )
         }
     }
 
@@ -127,14 +141,14 @@ fun SmsPatternLearnerScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // Edit Banner
             if (state.editingPatternId != null) {
-                item {
+                item(key = "edit_banner") {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
                     ) {
                         Row(
@@ -171,107 +185,241 @@ fun SmsPatternLearnerScreen(
                 }
             }
 
-            // Account selection
-            item {
-                Text("حساب مرتبط", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(6.dp))
-                LazyRow(
+            // Step 1: Account selector & Sample SMS paste
+            item(key = "step_1_input") {
+                Card(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = subtleCardBorder(),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
-                    items(state.accounts, key = { it.id }) { acc ->
-                        val isSelected = state.selectedAccountId == acc.id
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { viewModel.selectAccount(acc.id) },
-                            label = { Text(acc.name) }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        // Account selection
+                        if (state.accounts.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "۱. انتخاب حساب (اختیاری)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                LazyRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(state.accounts, key = { it.id }) { acc ->
+                                        val isSelected = state.selectedAccountId == acc.id
+                                        FilterChip(
+                                            selected = isSelected,
+                                            onClick = { viewModel.selectAccount(acc.id) },
+                                            label = { Text(acc.name) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // SMS header + 1-tap paste
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "۲. متن یک پیامک بانکی را وارد کنید",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Surface(
+                                onClick = {
+                                    val clip = clipboardManager.getText()?.text?.trim().orEmpty()
+                                    if (clip.isNotBlank()) {
+                                        viewModel.setSampleSms(clip)
+                                        viewModel.analyzeSms()
+                                    } else {
+                                        coroutineScope.launch {
+                                            snackbarHostState.showSnackbar("کلیپ‌بورد خالی است")
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                modifier = Modifier.testTag("pattern_paste_sms_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ContentPaste,
+                                        contentDescription = "جای‌گذاری",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "جای‌گذاری و تشخیص",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = state.sampleSms,
+                            onValueChange = { viewModel.setSampleSms(it) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(118.dp)
+                                .testTag("pattern_sample_sms_input"),
+                            placeholder = {
+                                Text("متن کامل یک پیامک واریز یا برداشت را اینجا بگذارید تا اجزای آن خودکار شناسایی شوند...")
+                            },
+                            shape = RoundedCornerShape(12.dp)
                         )
+
+                        Button(
+                            onClick = { viewModel.analyzeSms() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("pattern_analyze_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(imageVector = Icons.Default.AutoAwesome, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (state.extractedFields.isEmpty()) "تشخیص هوشمند اجزای پیامک" else "تحلیل مجدد خودکار",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        // Collapsible bank name & account identifier settings
+                        Surface(
+                            onClick = { showAdvancedMeta = !showAdvancedMeta },
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = buildString {
+                                        append("مشخصات الگو")
+                                        if (state.bankName.isNotBlank()) append(": ${state.bankName}")
+                                        if (state.accountIdentifier.isNotBlank()) append(" (${state.accountIdentifier.takeLast(6)})")
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Icon(
+                                    imageVector = if (showAdvancedMeta) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(visible = showAdvancedMeta) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = state.bankName,
+                                    onValueChange = { viewModel.setBankName(it) },
+                                    label = { Text("نام بانک") },
+                                    placeholder = { Text("مثلاً تجارت") },
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                OutlinedTextField(
+                                    value = state.accountIdentifier,
+                                    onValueChange = { viewModel.setAccountIdentifier(it) },
+                                    label = { Text("شناسه حساب") },
+                                    placeholder = { Text("شماره حساب یا کارت") },
+                                    modifier = Modifier.weight(1.2f),
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            // Bank Name & Identifier
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = state.bankName,
-                        onValueChange = { viewModel.setBankName(it) },
-                        label = { Text("نام بانک") },
-                        placeholder = { Text("مثلاً تجارت، ملی") },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    OutlinedTextField(
-                        value = state.accountIdentifier,
-                        onValueChange = { viewModel.setAccountIdentifier(it) },
-                        label = { Text("شناسه / شماره حساب") },
-                        placeholder = { Text("مثلاً شماره حساب یا شبا") },
-                        modifier = Modifier.weight(1.2f),
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                }
-            }
-
-            // Sample SMS Input
-            item {
-                Text("متن پیامک نمونه بانک", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = state.sampleSms,
-                    onValueChange = { viewModel.setSampleSms(it) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(130.dp),
-                    placeholder = { Text("متن کامل یکی از پیامک‌های واریز یا برداشت این بانک را اینجا جای‌گذاری کنید...") },
-                    shape = RoundedCornerShape(12.dp)
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Button(
-                    onClick = { viewModel.analyzeSms() },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(imageVector = Icons.Default.AutoAwesome, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("تحلیل و تفکیک اجزای پیامک", fontWeight = FontWeight.Bold)
-                }
-            }
-
-            // Extracted tokens list
+            // Step 2: Live Preview + Interactive SMS Bubble + Quick Brush + Save
             if (state.extractedFields.isNotEmpty()) {
-                item {
-                    Text(
-                        "تطبیق بخش‌های پیامک",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        "برای بخش‌هایی مثل مبلغ، نام بانک، و نوع تراکنش برچسب مربوطه را انتخاب کنید:",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                item(key = "step_2_preview") {
+                    val hasAmountTagged = state.extractedFields.any { it.fieldType == FieldType.AMOUNT }
+                    LiveParsedPreviewCard(
+                        preview = state.previewParsedSms,
+                        hasAmountTagged = hasAmountTagged,
+                        autoDetectedCount = state.autoDetectedCount
                     )
                 }
 
-                items(
-                    count = state.extractedFields.size,
-                    key = { index -> "${index}_${state.extractedFields[index].text}" }
-                ) { index ->
-                    val field = state.extractedFields[index]
-                    ExtractedFieldRow(
-                        field = field,
-                        onTypeSelected = { selectedType ->
-                            viewModel.updateFieldType(index, selectedType)
+                item(key = "step_2_interactive_bubble") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "۳. بررسی و اصلاح برچسب‌ها",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            TextButton(
+                                onClick = { viewModel.analyzeSms() },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("تشخیص مجدد", style = MaterialTheme.typography.labelSmall)
+                            }
                         }
-                    )
+
+                        QuickBrushRoleBar(
+                            activeRole = state.activeBrushRole,
+                            onSelectRole = { role -> viewModel.setActiveBrushRole(role) }
+                        )
+
+                        InteractiveSmsTokenBubble(
+                            fields = state.extractedFields,
+                            onTokenTap = { index ->
+                                val brush = state.activeBrushRole
+                                if (brush != null) {
+                                    viewModel.updateFieldType(index, brush)
+                                } else {
+                                    selectedTokenIndexForSheet = index
+                                }
+                            }
+                        )
+                    }
                 }
 
-                item {
+                item(key = "step_2_save") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -291,14 +439,15 @@ fun SmsPatternLearnerScreen(
                             onClick = { viewModel.savePattern() },
                             modifier = Modifier
                                 .weight(1f)
-                                .height(50.dp),
+                                .height(50.dp)
+                                .testTag("pattern_save_button"),
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                         ) {
                             Icon(imageVector = Icons.Default.Check, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (state.editingPatternId != null) "به‌روزرسانی الگوی هوشمند" else "ذخیره الگوی هوشمند",
+                                text = if (state.editingPatternId != null) "به‌روزرسانی الگوی هوشمند" else "تأیید و ذخیره الگو",
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -307,11 +456,11 @@ fun SmsPatternLearnerScreen(
             }
 
             // Existing Saved Patterns (Searchable & Filterable)
-            item {
+            item(key = "saved_patterns_header") {
                 val filteredCount = state.filteredPatterns.size
                 val totalCount = state.existingPatterns.size
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -344,7 +493,7 @@ fun SmsPatternLearnerScreen(
             }
 
             if (state.existingPatterns.isEmpty()) {
-                item {
+                item(key = "patterns_empty") {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
@@ -355,7 +504,7 @@ fun SmsPatternLearnerScreen(
                         EmptyState(
                             icon = Icons.Default.AutoAwesome,
                             title = "هنوز الگوی پیامکی ذخیره نشده است",
-                            subtitle = "متن یک پیامک بانکی را در کادر بالا وارد کنید و دکمه «تحلیل و تفکیک اجزای پیامک» را بزنید تا اولین الگوی هوشمند شما ساخته شود.",
+                            subtitle = "متن یک پیامک بانکی را در کادر بالا جای‌گذاری کنید تا اجزای آن خودکار تشخیص داده شوند و اولین الگوی شما ساخته شود.",
                             buttonText = null,
                             compact = true,
                             testTag = "patterns_empty_state"
@@ -363,7 +512,7 @@ fun SmsPatternLearnerScreen(
                     }
                 }
             } else {
-                item {
+                item(key = "patterns_search_filter") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = state.patternSearchQuery,
@@ -442,7 +591,7 @@ fun SmsPatternLearnerScreen(
                 }
 
                 if (state.filteredPatterns.isEmpty()) {
-                    item {
+                    item(key = "patterns_filtered_empty") {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp),
@@ -472,15 +621,20 @@ fun SmsPatternLearnerScreen(
                                     viewModel.editPattern(pattern)
                                     coroutineScope.launch { listState.animateScrollToItem(0) }
                                 },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (isCurrentlyEditing)
+                                containerColor = if (isCurrentlyEditing) {
                                     MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                }
                             ),
-                            border = if (isCurrentlyEditing)
-                                androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-                            else null
+                            border = if (isCurrentlyEditing) {
+                                BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                            } else {
+                                subtleCardBorder()
+                            },
+                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                         ) {
                             Row(
                                 modifier = Modifier
@@ -521,7 +675,8 @@ fun SmsPatternLearnerScreen(
                                         )
                                     }
                                     Text(
-                                        pattern.sampleSms.take(60) + if (pattern.sampleSms.length > 60) "..." else "",
+                                        pattern.sampleSms.replace("\n", " ").take(65) +
+                                            if (pattern.sampleSms.length > 65) "..." else "",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -592,100 +747,5 @@ fun SmsPatternLearnerScreen(
                 }
             }
         )
-    }
-}
-
-@Composable
-private fun ExtractedFieldRow(
-    field: ExtractedField,
-    onTypeSelected: (FieldType) -> Unit
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val currentType = field.fieldType ?: FieldType.IGNORE
-
-    val chipBgColor = when (currentType) {
-        FieldType.AMOUNT -> IncomeColor.copy(alpha = 0.2f)
-        FieldType.TRANSACTION_TYPE, FieldType.SIGN -> MaterialTheme.colorScheme.primaryContainer
-        FieldType.BANK_NAME -> MaterialTheme.colorScheme.secondaryContainer
-        FieldType.ACCOUNT_IDENTIFIER -> MaterialTheme.colorScheme.tertiaryContainer
-        FieldType.DATE_YEAR, FieldType.DATE_MONTH, FieldType.DATE_DAY, FieldType.TIME_HOUR, FieldType.TIME_MINUTE -> MaterialTheme.colorScheme.surfaceVariant
-        FieldType.BALANCE -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.25f)
-        FieldType.IGNORE -> MaterialTheme.colorScheme.surface
-        else -> MaterialTheme.colorScheme.surface
-    }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        colors = CardDefaults.cardColors(containerColor = chipBgColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant
-                ) {
-                    Text(
-                        text = "خط ${(field.lineIndex + 1).toPersianDigits()}",
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-
-                Text(
-                    text = field.text,
-                    fontWeight = FontWeight.SemiBold,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
-
-            Box {
-                OutlinedButton(
-                    onClick = { expanded = true },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text(
-                        text = currentType.persianLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (currentType != FieldType.IGNORE) FontWeight.Bold else FontWeight.Normal
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Icon(imageVector = Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
-
-                DropdownMenu(
-                    expanded = expanded,
-                    onDismissRequest = { expanded = false }
-                ) {
-                    FieldType.entries.forEach { type ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    type.persianLabel,
-                                    fontWeight = if (type == currentType) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (type == currentType) MaterialTheme.colorScheme.primary else Color.Unspecified
-                                )
-                            },
-                            onClick = {
-                                onTypeSelected(type)
-                                expanded = false
-                            }
-                        )
-                    }
-                }
-            }
-        }
     }
 }

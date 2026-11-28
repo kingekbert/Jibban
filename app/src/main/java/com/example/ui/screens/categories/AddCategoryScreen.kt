@@ -57,12 +57,16 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import com.example.data.local.entity.CategoryType
 import com.example.ui.components.AppColorPalette
@@ -85,6 +89,7 @@ fun AddCategoryScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val focusManager = LocalFocusManager.current
     var showDeleteDialog by remember { mutableStateOf(false) }
 
     val saveContainerColor = Color(state.color)
@@ -210,6 +215,13 @@ fun AddCategoryScreen(
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = { Text("مثال: رستوران، سوپرمارکت") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    imeAction = if (state.type != CategoryType.INCOME) ImeAction.Next else ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                    onDone = { focusManager.clearFocus() }
+                ),
                 shape = RoundedCornerShape(12.dp)
             )
 
@@ -265,7 +277,11 @@ fun AddCategoryScreen(
                         )
                     },
                     visualTransformation = remember { PersianAmountVisualTransformation() },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp)
                 )

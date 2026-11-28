@@ -7,7 +7,6 @@ import android.content.Context
 import android.content.Intent
 import android.view.View
 import android.widget.RemoteViews
-import androidx.core.content.ContextCompat
 import com.example.FinTrackApp
 import com.example.MainActivity
 import com.example.R
@@ -26,7 +25,6 @@ object WidgetStatusHelper {
     private const val PREFS_NAME = "jeebban_widget_prefs"
     private const val KEY_LAST_SCAN_TIME = "last_scan_time"
     private const val KEY_LAST_NEW_COUNT = "last_new_count"
-    private const val KEY_CATEGORY_PAGE = "widget_category_page"
     private const val KEY_CURRENT_TX_INDEX = "widget_current_tx_index"
 
     fun getCurrentTransactionIndex(context: Context): Int {
@@ -65,33 +63,26 @@ object WidgetStatusHelper {
         updateAllWidgets(context)
     }
 
-    fun getCategoryPage(context: Context): Int {
-        return try {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.getInt(KEY_CATEGORY_PAGE, 0)
-        } catch (e: Exception) {
-            0
-        }
-    }
-
-    fun toggleCategoryPage(context: Context) {
-        try {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val current = prefs.getInt(KEY_CATEGORY_PAGE, 0)
-            val next = if (current == 0) 1 else 0
-            prefs.edit().putInt(KEY_CATEGORY_PAGE, next).apply()
-            updateAllWidgets(context)
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-
     fun saveScanResult(context: Context, newSmsCount: Int, timestamp: Long = System.currentTimeMillis()) {
         try {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit()
                 .putLong(KEY_LAST_SCAN_TIME, timestamp)
                 .putInt(KEY_LAST_NEW_COUNT, newSmsCount)
+                .apply()
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    /**
+     * Updates the cached pending SMS count without overwriting KEY_LAST_SCAN_TIME.
+     */
+    fun updateNewSmsCount(context: Context, newSmsCount: Int) {
+        try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putInt(KEY_LAST_NEW_COUNT, maxOf(0, newSmsCount))
                 .apply()
         } catch (e: Exception) {
             e.printStackTrace()
@@ -191,15 +182,15 @@ object WidgetStatusHelper {
             val appWidgetIds = appWidgetManager.getAppWidgetIds(componentName)
             if (appWidgetIds != null && appWidgetIds.isNotEmpty()) {
                 val isDark = isDarkThemeActive(context)
-                val titleColor = if (isDark) 0xFF81C784.toInt() else 0xFF1B5E20.toInt()
+                val titleColor = if (isDark) 0xFF6DD59B.toInt() else 0xFF145A32.toInt()
                 for (id in appWidgetIds) {
                     val views = RemoteViews(context.packageName, R.layout.widget_sms_scan)
                     views.setTextViewText(R.id.widget_tv_status, status)
                     views.setViewVisibility(R.id.widget_card_flipper, View.GONE)
                     views.setViewVisibility(R.id.widget_empty_view, View.VISIBLE)
-                    views.setTextViewText(R.id.widget_tv_empty_title, "در حال جستجو و پردازش پیامک‌های ۷ روز گذشته...")
+                    views.setTextViewText(R.id.widget_tv_empty_title, "در حال بررسی پیامک‌های بانکی...")
                     views.setTextColor(R.id.widget_tv_empty_title, titleColor)
-                    views.setTextViewText(R.id.widget_tv_empty_sub, "لطفاً چند لحظه صبر کنید...")
+                    views.setTextViewText(R.id.widget_tv_empty_sub, "لطفاً چند لحظه صبر کنید")
                     appWidgetManager.partiallyUpdateAppWidget(id, views)
                 }
             }
@@ -242,11 +233,10 @@ object WidgetStatusHelper {
         val lastTime = getLastScanTimestamp(context)
         val items = WidgetDataStore.getItems(context)
         val newCount = items.size
-        saveScanResult(context, newCount)
+        updateNewSmsCount(context, newCount)
         val statusText = formatWidgetStatusText(lastTime, newCount)
         val isDark = isDarkThemeActive(context)
 
-        // Fetch categories from DB
         val app = context.applicationContext as? FinTrackApp
         val appModule = app?.appModule ?: com.example.di.AppModule(context.applicationContext)
         val allCategories = runBlocking {
@@ -257,23 +247,21 @@ object WidgetStatusHelper {
             }
         }
 
-        val titleColor = if (isDark) 0xFF81C784.toInt() else 0xFF1B5E20.toInt()
-        val subtitleColor = if (isDark) 0xFFA0A0A0.toInt() else 0xFF424843.toInt()
-        val statusColor = if (isDark) 0xFFB0B0B0.toInt() else 0xFF556B5C.toInt()
-        val emptyNormalColor = if (isDark) 0xFF81C784.toInt() else 0xFF1B5E20.toInt()
-        val emptySuccessColor = if (isDark) 0xFF66BB6A.toInt() else 0xFF2E7D32.toInt()
+        // Cohesive JeebBan palette tokens matching Color.kt
+        val titleColor = if (isDark) 0xFF6DD59B.toInt() else 0xFF145A32.toInt()
+        val subtitleColor = if (isDark) 0xFF9BA59E.toInt() else 0xFF5F6962.toInt()
+        val emptySuccessColor = if (isDark) 0xFF66D195.toInt() else 0xFF1B7A43.toInt()
         val containerBgRes = if (isDark) R.drawable.widget_bg_dark else R.drawable.widget_bg_light
-
-        val catPage = getCategoryPage(context)
-        val catButtonIds = listOf(
-            R.id.btn_cat_1, R.id.btn_cat_2, R.id.btn_cat_3, R.id.btn_cat_4
-        )
-
-        val catBtnBg = if (isDark) R.drawable.widget_cat_btn_bg_dark else R.drawable.widget_cat_btn_bg_light
-        val catBtnTextColor = if (isDark) 0xFF81C784.toInt() else 0xFF1B5E20.toInt()
-        val moreBtnBg = if (isDark) R.drawable.widget_cat_more_btn_bg_dark else R.drawable.widget_cat_more_btn_bg_light
-        val moreBtnTextColor = if (isDark) 0xFFE0E0E0.toInt() else 0xFF424843.toInt()
         val itemBgRes = if (isDark) R.drawable.widget_item_bg_dark else R.drawable.widget_item_bg_light
+        val navPillBgRes = if (isDark) R.drawable.widget_nav_pill_bg_dark else R.drawable.widget_nav_pill_bg_light
+        val catBtnBg = if (isDark) R.drawable.widget_cat_btn_bg_dark else R.drawable.widget_cat_btn_bg_light
+        val catBtnTextColor = if (isDark) 0xFF6DD59B.toInt() else 0xFF145A32.toInt()
+        val moreBtnBg = if (isDark) R.drawable.widget_cat_more_btn_bg_dark else R.drawable.widget_cat_more_btn_bg_light
+        val moreBtnTextColor = if (isDark) 0xFFD5DDD7.toInt() else 0xFF3D4540.toInt()
+
+        val catButtonIds = listOf(
+            R.id.btn_cat_1, R.id.btn_cat_2, R.id.btn_cat_3, R.id.btn_cat_4, R.id.btn_cat_5
+        )
 
         val currentIndex = if (items.isNotEmpty()) {
             getCurrentTransactionIndex(context).coerceIn(0, items.size - 1)
@@ -298,7 +286,7 @@ object WidgetStatusHelper {
             )
             views.setOnClickPendingIntent(R.id.widget_header, appPendingIntent)
 
-            // 2. Scan Button: 100% Background Scan via Broadcast
+            // 2. Compact Scan Pill: 100% Background Scan via Broadcast
             val scanIntent = Intent(context, SmsScanWidgetProvider::class.java).apply {
                 action = SmsScanWidgetProvider.ACTION_TRIGGER_SCAN
             }
@@ -310,12 +298,11 @@ object WidgetStatusHelper {
             )
             views.setOnClickPendingIntent(R.id.widget_btn_scan, scanPendingIntent)
 
-            // 3. Status text & Title & Subtitle with theme-adaptive colors
-            views.setTextViewText(R.id.widget_tv_status, statusText)
-            views.setTextColor(R.id.widget_tv_status, statusColor)
+            // 3. Title & inline Status
             views.setTextViewText(R.id.widget_tv_title, context.getString(R.string.app_name))
             views.setTextColor(R.id.widget_tv_title, titleColor)
-            views.setTextColor(R.id.widget_tv_subtitle, subtitleColor)
+            views.setTextViewText(R.id.widget_tv_status, statusText)
+            views.setTextColor(R.id.widget_tv_status, subtitleColor)
 
             // 4. Single Transaction Card or Empty State
             if (currentItem != null) {
@@ -329,32 +316,35 @@ object WidgetStatusHelper {
                 // Bank Logo
                 views.setImageViewResource(R.id.iv_widget_bank_logo, BankUtils.getBankLogo(parsed.bankName))
 
-                // Colored Amount (Green for Income, Red for Expense)
+                // Colored Amount
                 val amountFormatted = AmountFormatter.formatAmountWithCurrency(parsed.amount ?: 0L)
-                val amountPrefix = if (isIncome) "+ " else "- "
+                val amountPrefix = if (isIncome) "+" else "−"
                 views.setTextViewText(R.id.tv_widget_tx_amount, "$amountPrefix$amountFormatted")
                 val amountColor = if (isIncome) {
-                    if (isDark) 0xFF66BB6A.toInt() else 0xFF2E7D32.toInt()
+                    if (isDark) 0xFF66D195.toInt() else 0xFF1B7A43.toInt()
                 } else {
-                    if (isDark) 0xFFEF5350.toInt() else 0xFFD32F2F.toInt()
+                    if (isDark) 0xFFF06A6A.toInt() else 0xFFC62828.toInt()
                 }
                 views.setTextColor(R.id.tv_widget_tx_amount, amountColor)
 
-                // Date & Time
+                // Bank Name + Date/Time
                 val dateTimeStr = formatSmsDateTime(parsed.date ?: currentItem.date)
-                views.setTextViewText(R.id.tv_widget_tx_datetime, dateTimeStr)
-                views.setTextColor(R.id.tv_widget_tx_datetime, statusColor)
+                val bankPrefix = parsed.bankName?.trim()?.takeIf { it.isNotBlank() && it != "بانک" }
+                val metaText = if (bankPrefix != null) "$bankPrefix · $dateTimeStr" else dateTimeStr
+                views.setTextViewText(R.id.tv_widget_tx_datetime, metaText)
+                views.setTextColor(R.id.tv_widget_tx_datetime, subtitleColor)
 
-                // Counter Badge & Navigation
+                // Minimal Vector Stepper Pill (Only shown when multiple pending SMS exist)
                 if (items.size > 1) {
                     views.setViewVisibility(R.id.widget_nav_container, View.VISIBLE)
-                    views.setViewVisibility(R.id.btn_widget_prev_tx, View.VISIBLE)
-                    views.setViewVisibility(R.id.btn_widget_next_tx, View.VISIBLE)
-                    views.setViewVisibility(R.id.tv_widget_tx_counter, View.VISIBLE)
-                    views.setTextViewText(R.id.tv_widget_tx_counter, "${(currentIndex + 1).toPersianDigits()} از ${items.size.toPersianDigits()}")
+                    views.setInt(R.id.widget_nav_container, "setBackgroundResource", navPillBgRes)
+                    views.setTextViewText(
+                        R.id.tv_widget_tx_counter,
+                        "${(currentIndex + 1).toPersianDigits()}/${items.size.toPersianDigits()}"
+                    )
                     views.setTextColor(R.id.tv_widget_tx_counter, titleColor)
-                    views.setTextColor(R.id.btn_widget_prev_tx, titleColor)
-                    views.setTextColor(R.id.btn_widget_next_tx, titleColor)
+                    views.setInt(R.id.btn_widget_prev_tx, "setColorFilter", titleColor)
+                    views.setInt(R.id.btn_widget_next_tx, "setColorFilter", titleColor)
 
                     val prevIntent = Intent(context, SmsScanWidgetProvider::class.java).apply {
                         action = SmsScanWidgetProvider.ACTION_PREV_TX
@@ -378,46 +368,32 @@ object WidgetStatusHelper {
                     )
                     views.setOnClickPendingIntent(R.id.btn_widget_next_tx, nextPendingIntent)
                 } else {
-                    views.setViewVisibility(R.id.btn_widget_prev_tx, View.GONE)
-                    views.setViewVisibility(R.id.btn_widget_next_tx, View.GONE)
-                    if (items.size == 1) {
-                        views.setViewVisibility(R.id.widget_nav_container, View.VISIBLE)
-                        views.setViewVisibility(R.id.tv_widget_tx_counter, View.VISIBLE)
-                        views.setTextViewText(R.id.tv_widget_tx_counter, "۱ از ۱")
-                        views.setTextColor(R.id.tv_widget_tx_counter, titleColor)
-                    } else {
-                        views.setViewVisibility(R.id.widget_nav_container, View.GONE)
-                    }
+                    views.setViewVisibility(R.id.widget_nav_container, View.GONE)
                 }
 
-                // Note / Raw Description
-                val noteText = parsed.rawDescription?.ifBlank { currentItem.rawText } ?: currentItem.rawText
-                views.setTextViewText(R.id.tv_widget_tx_note, noteText)
-                views.setTextColor(R.id.tv_widget_tx_note, subtitleColor)
+                // Only show note if a genuine non-generic description was parsed
+                val cleanNote = parsed.rawDescription?.trim()
+                    ?.takeIf { it.isNotBlank() && it != "برداشت" && it != "واریز" }
+                if (cleanNote != null) {
+                    views.setViewVisibility(R.id.tv_widget_tx_note, View.VISIBLE)
+                    views.setTextViewText(R.id.tv_widget_tx_note, cleanNote)
+                    views.setTextColor(R.id.tv_widget_tx_note, subtitleColor)
+                } else {
+                    views.setViewVisibility(R.id.tv_widget_tx_note, View.GONE)
+                }
 
-                // Category Buttons (Horizontal Row with comfortable sizing & optional pagination)
+                // 2x3 Category Pill Grid (Top 5 Favorite/Primary Categories + "همه دسته‌ها")
                 val matchingCats = allCategories.filter {
                     if (isIncome) it.type == CategoryType.INCOME || it.type == CategoryType.BOTH
                     else it.type == CategoryType.EXPENSE || it.type == CategoryType.BOTH
                 }
-                val starred = matchingCats.filter { it.isFavorite }
-                val nonStarred = matchingCats.filter { !it.isFavorite }
-                val allDisplayCats = starred + nonStarred
-
-                val pageSize = 4
-                val totalCats = allDisplayCats.size
-                val hasMultiplePages = totalCats > pageSize
-                val effectivePage = if (hasMultiplePages && catPage == 1) 1 else 0
-                val pageCats = if (effectivePage == 1) {
-                    allDisplayCats.drop(pageSize).take(pageSize).ifEmpty { allDisplayCats.take(pageSize) }
-                } else {
-                    allDisplayCats.take(pageSize)
-                }
+                val topCats = (matchingCats.filter { it.isFavorite } + matchingCats.filter { !it.isFavorite })
+                    .take(catButtonIds.size)
 
                 for (i in catButtonIds.indices) {
                     val btnId = catButtonIds[i]
-                    if (i < pageCats.size) {
-                        val cat = pageCats[i]
+                    if (i < topCats.size) {
+                        val cat = topCats[i]
                         views.setViewVisibility(btnId, View.VISIBLE)
                         views.setTextViewText(btnId, cat.name)
                         views.setInt(btnId, "setBackgroundResource", catBtnBg)
@@ -432,7 +408,7 @@ object WidgetStatusHelper {
                             putExtra("extra_date", parsed.date ?: currentItem.date)
                             putExtra("extra_bank_name", parsed.bankName ?: "")
                             putExtra("extra_account_ident", parsed.accountIdentifier ?: "")
-                            putExtra("extra_note", noteText)
+                            putExtra("extra_note", cleanNote ?: "")
                             putExtra("extra_category_id", cat.id)
                             putExtra("extra_category_name", cat.name)
                         }
@@ -444,32 +420,11 @@ object WidgetStatusHelper {
                         )
                         views.setOnClickPendingIntent(btnId, regPi)
                     } else {
-                        views.setViewVisibility(btnId, View.GONE)
+                        views.setViewVisibility(btnId, View.INVISIBLE)
                     }
                 }
 
-                // Pagination button (◀ / ▶) if more than 4 categories
-                if (hasMultiplePages) {
-                    views.setViewVisibility(R.id.btn_cat_page, View.VISIBLE)
-                    views.setInt(R.id.btn_cat_page, "setBackgroundResource", moreBtnBg)
-                    views.setTextColor(R.id.btn_cat_page, moreBtnTextColor)
-                    views.setTextViewText(R.id.btn_cat_page, if (effectivePage == 0) "◀" else "▶")
-
-                    val switchPageIntent = Intent(context, SmsScanWidgetProvider::class.java).apply {
-                        action = SmsScanWidgetProvider.ACTION_SWITCH_CATEGORY_PAGE
-                    }
-                    val switchPagePi = PendingIntent.getBroadcast(
-                        context,
-                        (appWidgetId * 10000) + 98,
-                        switchPageIntent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                    )
-                    views.setOnClickPendingIntent(R.id.btn_cat_page, switchPagePi)
-                } else {
-                    views.setViewVisibility(R.id.btn_cat_page, View.GONE)
-                }
-
-                // "سایر..." button
+                // "همه دسته‌ها" button -> opens smooth Compose bottom sheet picker
                 views.setViewVisibility(R.id.btn_cat_more, View.VISIBLE)
                 views.setInt(R.id.btn_cat_more, "setBackgroundResource", moreBtnBg)
                 views.setTextColor(R.id.btn_cat_more, moreBtnTextColor)
@@ -483,7 +438,7 @@ object WidgetStatusHelper {
                     putExtra("extra_date", parsed.date ?: currentItem.date)
                     putExtra("extra_bank_name", parsed.bankName ?: "")
                     putExtra("extra_account_ident", parsed.accountIdentifier ?: "")
-                    putExtra("extra_note", noteText)
+                    putExtra("extra_note", cleanNote ?: "")
                 }
                 val pickerPi = PendingIntent.getActivity(
                     context,
@@ -493,22 +448,24 @@ object WidgetStatusHelper {
                 )
                 views.setOnClickPendingIntent(R.id.btn_cat_more, pickerPi)
                 views.setOnClickPendingIntent(R.id.widget_card_single_transaction, pickerPi)
-
             } else {
                 views.setViewVisibility(R.id.widget_card_flipper, View.GONE)
                 views.setViewVisibility(R.id.widget_empty_view, View.VISIBLE)
+                views.setInt(R.id.widget_empty_view, "setBackgroundResource", itemBgRes)
+                views.setInt(R.id.iv_widget_empty_icon, "setColorFilter", emptySuccessColor)
 
                 if (lastTime <= 0L) {
-                    views.setTextViewText(R.id.widget_tv_empty_title, "پیامک‌های بانکی ۷ روز اخیر")
-                    views.setTextColor(R.id.widget_tv_empty_title, emptyNormalColor)
-                    views.setTextViewText(R.id.widget_tv_empty_sub, "برای یافتن پیامک‌های ثبت‌نشده، دکمه «اسکن پیامک‌ها» را لمس کنید.")
-                    views.setTextColor(R.id.widget_tv_empty_sub, statusColor)
+                    views.setTextViewText(R.id.widget_tv_empty_title, "آماده اسکن پیامک‌های بانکی")
+                    views.setTextColor(R.id.widget_tv_empty_title, titleColor)
+                    views.setTextViewText(R.id.widget_tv_empty_sub, "برای شناسایی تراکنش‌های جدید، دکمه «اسکن» را بزنید")
+                    views.setTextColor(R.id.widget_tv_empty_sub, subtitleColor)
                 } else {
-                    views.setTextViewText(R.id.widget_tv_empty_title, "همه پیامک‌های ۷ روز گذشته ثبت شده‌اند")
+                    views.setTextViewText(R.id.widget_tv_empty_title, "همه تراکنش‌ها ثبت شده‌اند")
                     views.setTextColor(R.id.widget_tv_empty_title, emptySuccessColor)
-                    views.setTextViewText(R.id.widget_tv_empty_sub, "هیچ تراکنش ثبت‌نشده‌ای در ۷ روز اخیر یافت نشد.")
-                    views.setTextColor(R.id.widget_tv_empty_sub, statusColor)
+                    views.setTextViewText(R.id.widget_tv_empty_sub, "هیچ پیامک بانکی ثبت‌نشده‌ای در ۷ روز اخیر وجود ندارد")
+                    views.setTextColor(R.id.widget_tv_empty_sub, subtitleColor)
                 }
+                views.setOnClickPendingIntent(R.id.widget_empty_view, appPendingIntent)
             }
 
             appWidgetManager.updateAppWidget(appWidgetId, views)

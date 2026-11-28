@@ -9,7 +9,9 @@ import com.example.data.local.entity.FieldType
 import com.example.data.local.entity.SmsPatternEntity
 import com.example.data.repository.AccountRepository
 import com.example.data.repository.SmsPatternRepository
+import com.example.util.ParsedSms
 import com.example.util.PatternExtractor
+import com.example.util.PatternMatcher
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +28,9 @@ data class SmsPatternLearnerUiState(
     val sampleSms: String = "",
     val bankName: String = "",
     val extractedFields: List<ExtractedField> = emptyList(),
+    val activeBrushRole: FieldType? = null,
+    val previewParsedSms: ParsedSms? = null,
+    val autoDetectedCount: Int = 0,
     val existingPatterns: List<SmsPatternEntity> = emptyList(),
     val patternSearchQuery: String = "",
     val selectedBankFilter: String? = null,
@@ -122,10 +127,13 @@ class SmsPatternLearnerViewModel(
         val ident = acc?.shabaNumber?.takeIf { it.isNotBlank() } ?: acc?.cardNumber ?: ""
         val bank = acc?.name ?: ""
         _uiState.update {
+            val nextBank = if (it.bankName.isBlank()) bank else it.bankName
+            val nextIdent = if (it.accountIdentifier.isBlank()) ident else it.accountIdentifier
             it.copy(
                 selectedAccountId = accountId,
-                accountIdentifier = if (it.accountIdentifier.isBlank()) ident else it.accountIdentifier,
-                bankName = if (it.bankName.isBlank()) bank else it.bankName
+                accountIdentifier = nextIdent,
+                bankName = nextBank,
+                previewParsedSms = computePreview(it.sampleSms, it.extractedFields, nextBank, nextIdent)
             )
         }
     }
@@ -135,11 +143,28 @@ class SmsPatternLearnerViewModel(
     }
 
     fun setAccountIdentifier(identifier: String) {
-        _uiState.update { it.copy(accountIdentifier = identifier) }
+        _uiState.update {
+            it.copy(
+                accountIdentifier = identifier,
+                previewParsedSms = computePreview(it.sampleSms, it.extractedFields, it.bankName, identifier)
+            )
+        }
     }
 
     fun setBankName(name: String) {
-        _uiState.update { it.copy(bankName = name) }
+        _uiState.update {
+            it.copy(
+                bankName = name,
+                previewParsedSms = computePreview(it.sampleSms, it.extractedFields, name, it.accountIdentifier)
+            )
+        }
+    }
+
+    fun setActiveBrushRole(role: FieldType?) {
+        _uiState.update { current ->
+            val next = if (current.activeBrushRole == role) null else role
+            current.copy(activeBrushRole = next)
+        }
     }
 
     fun setPatternSearchQuery(query: String) {
@@ -181,15 +206,26 @@ class SmsPatternLearnerViewModel(
             return
         }
 
-        val parts = PatternExtractor.extractParts(text)
+        val parts = PatternExtractor.extractPartsWithSuggestions(text)
         if (parts.isEmpty()) {
             _uiState.update { it.copy(errorMessage = "امکان استخراج بخش‌های پیامک وجود ندارد.") }
             return
         }
 
-        _uiState.update {
-            it.copy(
+        val detectedBank = parts.firstOrNull { it.fieldType == FieldType.BANK_NAME }?.text
+        val detectedIdent = parts.firstOrNull { it.fieldType == FieldType.ACCOUNT_IDENTIFIER }?.text
+        val autoTaggedCount = parts.count { it.fieldType != null && it.fieldType != FieldType.IGNORE }
+
+        _uiState.update { state ->
+            val nextBank = state.bankName.ifBlank { detectedBank.orEmpty() }
+            val nextIdent = state.accountIdentifier.ifBlank { detectedIdent.orEmpty() }
+            state.copy(
                 extractedFields = parts,
+                bankName = nextBank,
+                accountIdentifier = nextIdent,
+                activeBrushRole = null,
+                autoDetectedCount = autoTaggedCount,
+                previewParsedSms = computePreview(text, parts, nextBank, nextIdent),
                 errorMessage = null
             )
         }
@@ -198,8 +234,21 @@ class SmsPatternLearnerViewModel(
     fun updateFieldType(index: Int, fieldType: FieldType) {
         val current = _uiState.value.extractedFields.toMutableList()
         if (index in current.indices) {
+            // Single-occurrence fields automatically move cleanly instead of duplicating
+            if (fieldType in SINGLE_OCCURRENCE_ROLES) {
+                for (i in current.indices) {
+                    if (i != index && current[i].fieldType == fieldType) {
+                        current[i] = current[i].copy(fieldType = FieldType.IGNORE)
+                    }
+                }
+            }
             current[index] = current[index].copy(fieldType = fieldType)
-            _uiState.update { it.copy(extractedFields = current) }
+            _uiState.update { state ->
+                state.copy(
+                    extractedFields = current,
+                    previewParsedSms = computePreview(state.sampleSms, current, state.bankName, state.accountIdentifier)
+                )
+            }
         }
     }
 
@@ -211,18 +260,22 @@ class SmsPatternLearnerViewModel(
             emptyList()
         }
 
-        // If JSON fields empty or invalid, re-extract from sample text
+        // If JSON fields empty or invalid, re-extract from sample text with smart suggestions
         if (parsedFields.isEmpty() && pattern.sampleSms.isNotBlank()) {
-            parsedFields = PatternExtractor.extractParts(pattern.sampleSms)
+            parsedFields = PatternExtractor.extractPartsWithSuggestions(pattern.sampleSms)
         }
 
+        val bank = pattern.bankName ?: ""
+        val ident = pattern.accountIdentifier
         _uiState.update {
             it.copy(
                 editingPatternId = pattern.id,
                 sampleSms = pattern.sampleSms,
-                accountIdentifier = pattern.accountIdentifier,
-                bankName = pattern.bankName ?: "",
+                accountIdentifier = ident,
+                bankName = bank,
                 extractedFields = parsedFields,
+                activeBrushRole = null,
+                previewParsedSms = computePreview(pattern.sampleSms, parsedFields, bank, ident),
                 errorMessage = null
             )
         }
@@ -234,9 +287,32 @@ class SmsPatternLearnerViewModel(
                 editingPatternId = null,
                 sampleSms = "",
                 extractedFields = emptyList(),
+                activeBrushRole = null,
+                previewParsedSms = null,
+                autoDetectedCount = 0,
                 errorMessage = null
             )
         }
+    }
+
+    private fun computePreview(
+        sampleSms: String,
+        fields: List<ExtractedField>,
+        bankName: String,
+        accountIdentifier: String
+    ): ParsedSms? {
+        if (sampleSms.isBlank() || fields.isEmpty()) return null
+        return runCatching {
+            val tempPattern = SmsPatternEntity(
+                id = -1L,
+                accountIdentifier = accountIdentifier.trim(),
+                sampleSms = sampleSms.trim(),
+                extractedFields = gson.toJson(fields),
+                bankName = bankName.trim().ifBlank { null },
+                isActive = true
+            )
+            PatternMatcher.match(sampleSms.trim(), listOf(tempPattern))
+        }.getOrNull()
     }
 
     fun savePattern() {
@@ -316,6 +392,16 @@ class SmsPatternLearnerViewModel(
     }
 
     companion object {
+        private val SINGLE_OCCURRENCE_ROLES = setOf(
+            FieldType.AMOUNT,
+            FieldType.BALANCE,
+            FieldType.ACCOUNT_IDENTIFIER,
+            FieldType.DATE_YEAR,
+            FieldType.DATE_MONTH,
+            FieldType.DATE_DAY,
+            FieldType.TIME_HOUR,
+            FieldType.TIME_MINUTE
+        )
         private val persianDigits = charArrayOf('۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹')
         private val arabicDigits = charArrayOf('٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩')
 

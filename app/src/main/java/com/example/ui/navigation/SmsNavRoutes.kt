@@ -60,7 +60,8 @@ internal fun NavGraphBuilder.addSmsRoutes(
                 accountRepository = app.appModule.accountRepository,
                 smsPatternRepository = app.appModule.smsPatternRepository,
                 accountSmsSenderRepository = app.appModule.accountSmsSenderRepository,
-                reconciliationRepository = app.appModule.reconciliationRepository
+                reconciliationRepository = app.appModule.reconciliationRepository,
+                preferences = app.appModule.preferences
             )
         )
         ScanSmsScreen(
@@ -85,7 +86,8 @@ internal fun NavGraphBuilder.addSmsRoutes(
                 transactionRepository = app.appModule.transactionRepository,
                 accountRepository = app.appModule.accountRepository,
                 smsPatternRepository = app.appModule.smsPatternRepository,
-                accountSmsSenderRepository = app.appModule.accountSmsSenderRepository
+                accountSmsSenderRepository = app.appModule.accountSmsSenderRepository,
+                preferences = app.appModule.preferences
             )
         )
         WidgetScanScreen(

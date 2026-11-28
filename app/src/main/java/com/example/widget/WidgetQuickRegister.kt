@@ -30,7 +30,8 @@ object WidgetQuickRegister {
         val date = intent.getLongExtra("extra_date", System.currentTimeMillis())
         val bankName = intent.getStringExtra("extra_bank_name") ?: ""
         val accountIdent = intent.getStringExtra("extra_account_ident") ?: ""
-        val note = intent.getStringExtra("extra_note") ?: ""
+        val rawNote = intent.getStringExtra("extra_note")?.trim().orEmpty()
+        val note = if (rawNote == "برداشت" || rawNote == "واریز") "" else rawNote
 
         try {
             val app = context.applicationContext as? FinTrackApp
@@ -156,7 +157,7 @@ object WidgetQuickRegister {
                 if (curIdx >= remaining.size) {
                     WidgetStatusHelper.setCurrentTransactionIndex(context, maxOf(0, remaining.size - 1))
                 }
-                WidgetStatusHelper.saveScanResult(context, remaining.size)
+                WidgetStatusHelper.updateNewSmsCount(context, remaining.size)
                 WidgetStatusHelper.updateAllWidgets(context)
 
                 val categoryName = selectedCategory?.name ?: intent.getStringExtra("extra_category_name") ?: "بدون دسته‌بندی"
@@ -184,7 +185,7 @@ object WidgetQuickRegister {
         if (curIdx >= remaining.size) {
             WidgetStatusHelper.setCurrentTransactionIndex(context, maxOf(0, remaining.size - 1))
         }
-        WidgetStatusHelper.saveScanResult(context, remaining.size)
+        WidgetStatusHelper.updateNewSmsCount(context, remaining.size)
         WidgetStatusHelper.updateAllWidgets(context)
         Handler(Looper.getMainLooper()).post {
             Toast.makeText(

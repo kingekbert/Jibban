@@ -124,7 +124,10 @@ class ImportSmsViewModel(
             val parsedAmt = result.amount ?: 0L
             val type = result.transactionType ?: TransactionType.EXPENSE
             val timestamp = result.date ?: System.currentTimeMillis()
-            val rawNote = result.rawDescription ?: ""
+            val rawNote = result.rawDescription
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && it != "برداشت" && it != "واریز" }
+                ?: ""
 
             val allAccs = accountRepository.allAccounts.first()
             val allSenders = try {

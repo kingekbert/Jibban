@@ -84,7 +84,8 @@ class WidgetCategoryPickerActivity : ComponentActivity() {
         val date = intent.getLongExtra("extra_date", System.currentTimeMillis())
         val bankName = intent.getStringExtra("extra_bank_name") ?: ""
         val accountIdent = intent.getStringExtra("extra_account_ident") ?: ""
-        val note = intent.getStringExtra("extra_note") ?: ""
+        val rawNote = intent.getStringExtra("extra_note")?.trim().orEmpty()
+        val note = if (rawNote == "برداشت" || rawNote == "واریز") "" else rawNote
 
         val app = application as FinTrackApp
         val appModule = app.appModule
@@ -235,7 +236,7 @@ class WidgetCategoryPickerActivity : ComponentActivity() {
                     if (curIdx >= remaining.size) {
                         WidgetStatusHelper.setCurrentTransactionIndex(this@WidgetCategoryPickerActivity, maxOf(0, remaining.size - 1))
                     }
-                    WidgetStatusHelper.saveScanResult(this@WidgetCategoryPickerActivity, remaining.size)
+                    WidgetStatusHelper.updateNewSmsCount(this@WidgetCategoryPickerActivity, remaining.size)
                     WidgetStatusHelper.updateAllWidgets(this@WidgetCategoryPickerActivity)
 
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
@@ -272,7 +273,7 @@ class WidgetCategoryPickerActivity : ComponentActivity() {
         if (curIdx >= remaining.size) {
             WidgetStatusHelper.setCurrentTransactionIndex(this@WidgetCategoryPickerActivity, maxOf(0, remaining.size - 1))
         }
-        WidgetStatusHelper.saveScanResult(this@WidgetCategoryPickerActivity, remaining.size)
+        WidgetStatusHelper.updateNewSmsCount(this@WidgetCategoryPickerActivity, remaining.size)
         WidgetStatusHelper.updateAllWidgets(this@WidgetCategoryPickerActivity)
 
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {

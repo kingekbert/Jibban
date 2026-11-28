@@ -226,13 +226,15 @@ object PatternMatcher {
                         textBalance != null && balance == amount && textBalance != amount -> textBalance
                         else -> balance
                     }
+                    val cleanDescription = description?.trim()
+                        ?.takeIf { it.isNotBlank() && it != "برداشت" && it != "واریز" }
                     return ParsedSms(
                         bankName = bankName ?: pattern.bankName ?: "بانک",
                         transactionType = txType,
                         amount = amount,
                         date = finalTimestamp,
                         accountIdentifier = accountIdent ?: pattern.accountIdentifier.ifBlank { null },
-                        rawDescription = description ?: (if (txType == TransactionType.INCOME) "واریز" else "برداشت"),
+                        rawDescription = cleanDescription,
                         balance = finalBalance
                     )
                 }

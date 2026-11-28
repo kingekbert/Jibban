@@ -43,7 +43,8 @@ data class AccountReconciliationAlert(
 )
 
 data class ScanSmsUiState(
-    val selectedDays: Int = 30,
+    val selectedDays: Int = com.example.util.Constants.DEFAULT_SMS_SCAN_DAYS,
+    val daysInputText: String = com.example.util.Constants.DEFAULT_SMS_SCAN_DAYS.toString(),
     val isLoading: Boolean = false,
     val scannedList: List<ScannedSmsItem> = emptyList(),
     val detectedTransfers: List<com.example.util.DetectedTransfer> = emptyList(),
@@ -59,10 +60,19 @@ class ScanSmsViewModel(
     private val accountRepository: AccountRepository,
     private val smsPatternRepository: SmsPatternRepository,
     private val accountSmsSenderRepository: com.example.data.repository.AccountSmsSenderRepository? = null,
-    private val reconciliationRepository: com.example.data.repository.ReconciliationRepository? = null
+    private val reconciliationRepository: com.example.data.repository.ReconciliationRepository? = null,
+    private val preferences: com.example.util.Preferences? = null
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(ScanSmsUiState())
+    private val initialDays = (preferences?.smsScanDays ?: com.example.util.Constants.DEFAULT_SMS_SCAN_DAYS)
+        .coerceIn(1, 365)
+
+    private val _uiState = MutableStateFlow(
+        ScanSmsUiState(
+            selectedDays = initialDays,
+            daysInputText = initialDays.toString()
+        )
+    )
     val uiState: StateFlow<ScanSmsUiState> = _uiState.asStateFlow()
 
     fun updatePermissionState(hasPermission: Boolean) {
@@ -70,7 +80,52 @@ class ScanSmsViewModel(
     }
 
     fun setSelectedDays(days: Int) {
-        _uiState.update { it.copy(selectedDays = days) }
+        val clamped = days.coerceIn(1, 365)
+        preferences?.smsScanDays = clamped
+        _uiState.update {
+            it.copy(
+                selectedDays = clamped,
+                daysInputText = clamped.toString()
+            )
+        }
+    }
+
+    fun onDaysInputChange(raw: String) {
+        val normalized = normalizeDigitsToAscii(raw).filter { it.isDigit() }.take(3)
+        if (normalized.isEmpty()) {
+            _uiState.update { it.copy(daysInputText = "") }
+            return
+        }
+        val parsed = normalized.toIntOrNull()
+        if (parsed != null && parsed > 0) {
+            val clamped = parsed.coerceIn(1, 365)
+            preferences?.smsScanDays = clamped
+            _uiState.update {
+                it.copy(
+                    selectedDays = clamped,
+                    daysInputText = if (parsed > 365) clamped.toString() else normalized
+                )
+            }
+        } else {
+            _uiState.update { it.copy(daysInputText = normalized) }
+        }
+    }
+
+    fun adjustSelectedDays(delta: Int) {
+        val base = _uiState.value.daysInputText.toIntOrNull() ?: _uiState.value.selectedDays
+        setSelectedDays(base + delta)
+    }
+
+    private fun normalizeDigitsToAscii(input: String): String {
+        val sb = StringBuilder(input.length)
+        for (ch in input) {
+            when (ch) {
+                in '۰'..'۹' -> sb.append(('0'.code + (ch.code - '۰'.code)).toChar())
+                in '٠'..'٩' -> sb.append(('0'.code + (ch.code - '٠'.code)).toChar())
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 
     fun clearErrorMessage() {
@@ -78,8 +133,18 @@ class ScanSmsViewModel(
     }
 
     fun scanSms(context: Context) {
-        val days = _uiState.value.selectedDays
-        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+        val parsedDays = (_uiState.value.daysInputText.toIntOrNull() ?: _uiState.value.selectedDays)
+            .coerceIn(1, 365)
+        preferences?.smsScanDays = parsedDays
+        val days = parsedDays
+        _uiState.update {
+            it.copy(
+                selectedDays = days,
+                daysInputText = days.toString(),
+                isLoading = true,
+                errorMessage = null
+            )
+        }
 
         viewModelScope.launch {
             try {
@@ -512,7 +577,8 @@ class ScanSmsViewModel(
         private val accountRepository: AccountRepository,
         private val smsPatternRepository: SmsPatternRepository,
         private val accountSmsSenderRepository: com.example.data.repository.AccountSmsSenderRepository? = null,
-        private val reconciliationRepository: com.example.data.repository.ReconciliationRepository? = null
+        private val reconciliationRepository: com.example.data.repository.ReconciliationRepository? = null,
+        private val preferences: com.example.util.Preferences? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -521,7 +587,8 @@ class ScanSmsViewModel(
                 accountRepository,
                 smsPatternRepository,
                 accountSmsSenderRepository,
-                reconciliationRepository
+                reconciliationRepository,
+                preferences
             ) as T
         }
     }
