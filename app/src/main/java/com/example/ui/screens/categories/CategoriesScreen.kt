@@ -2,7 +2,8 @@ package com.example.ui.screens.categories
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,16 +17,15 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.AlertDialog
@@ -41,13 +41,13 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,10 +56,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.CategoryType
@@ -106,6 +112,7 @@ fun CategoriesScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CategoriesScreenContent(
     viewModel: CategoriesViewModel,
@@ -118,11 +125,35 @@ fun CategoriesScreenContent(
     var categoryToDelete by remember { mutableStateOf<CategoryEntity?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val listState = rememberLazyListState()
 
     val currentType = if (selectedTab == 0) CategoryType.EXPENSE else CategoryType.INCOME
-    val filteredCategories = allCategories
-        .filter { it.type == currentType || it.type == CategoryType.BOTH }
-        .sortedWith(compareByDescending<CategoryEntity> { it.isFavorite }.thenBy { it.name })
+    val filteredFromDb = remember(allCategories, currentType) {
+        allCategories
+            .filter { it.type == currentType || it.type == CategoryType.BOTH }
+            .sortedWith(
+                compareBy<CategoryEntity> { it.sortOrder }
+                    .thenByDescending { it.isFavorite }
+                    .thenBy { it.name }
+            )
+    }
+
+    var orderedCategories by remember { mutableStateOf(filteredFromDb) }
+    var draggedItemId by remember { mutableStateOf<Long?>(null) }
+    var draggedItemOffsetY by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(filteredFromDb) {
+        if (draggedItemId == null) {
+            orderedCategories = filteredFromDb
+        }
+    }
+
+    LaunchedEffect(selectedTab) {
+        draggedItemId = null
+        draggedItemOffsetY = 0f
+        orderedCategories = filteredFromDb
+    }
 
     if (categoryToDelete != null) {
         AlertDialog(
@@ -174,7 +205,7 @@ fun CategoriesScreenContent(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
             )
 
-            if (filteredCategories.isEmpty()) {
+            if (orderedCategories.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -188,20 +219,111 @@ fun CategoriesScreenContent(
                     )
                 }
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 240.dp),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("categories_reorder_list")
+                        .pointerInput(selectedTab, orderedCategories.size) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { offset ->
+                                    if (orderedCategories.size <= 1) return@detectDragGesturesAfterLongPress
+                                    val hitItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                        info.key is Long &&
+                                            offset.y.toInt() in info.offset..(info.offset + info.size)
+                                    }
+                                    val key = hitItem?.key as? Long
+                                    if (key != null) {
+                                        draggedItemId = key
+                                        draggedItemOffsetY = 0f
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    }
+                                },
+                                onDrag = { change, dragAmount ->
+                                    val activeId = draggedItemId ?: return@detectDragGesturesAfterLongPress
+                                    change.consume()
+                                    draggedItemOffsetY += dragAmount.y
+
+                                    val currentIndex = orderedCategories.indexOfFirst { it.id == activeId }
+                                    if (currentIndex == -1) return@detectDragGesturesAfterLongPress
+
+                                    val currentVisible = listState.layoutInfo.visibleItemsInfo
+                                        .firstOrNull { it.key == activeId }
+                                        ?: return@detectDragGesturesAfterLongPress
+
+                                    val draggedCenterY = currentVisible.offset + (currentVisible.size / 2f) + draggedItemOffsetY
+
+                                    val targetVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                        info.key is Long &&
+                                            info.key != activeId &&
+                                            draggedCenterY >= info.offset &&
+                                            draggedCenterY <= (info.offset + info.size)
+                                    }
+
+                                    if (targetVisible != null) {
+                                        val targetId = targetVisible.key as Long
+                                        val targetIndex = orderedCategories.indexOfFirst { it.id == targetId }
+                                        if (targetIndex != -1 && targetIndex != currentIndex) {
+                                            val updated = orderedCategories.toMutableList()
+                                            val moved = updated.removeAt(currentIndex)
+                                            updated.add(targetIndex, moved)
+                                            orderedCategories = updated
+                                            draggedItemOffsetY -= (targetVisible.offset - currentVisible.offset).toFloat()
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    if (draggedItemId != null) {
+                                        val finalOrder = orderedCategories
+                                        draggedItemId = null
+                                        draggedItemOffsetY = 0f
+                                        viewModel.reorderCategories(finalOrder)
+                                    }
+                                },
+                                onDragCancel = {
+                                    draggedItemId = null
+                                    draggedItemOffsetY = 0f
+                                    orderedCategories = filteredFromDb
+                                }
+                            )
+                        },
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 92.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(filteredCategories, key = { it.id }) { cat ->
+                    items(orderedCategories, key = { it.id }) { cat ->
+                        val isDragging = draggedItemId == cat.id
                         CategoryGridCard(
                             category = cat,
+                            isDragging = isDragging,
+                            showReorderHandle = orderedCategories.size > 1,
                             onClick = { onNavigateToEditCategory(cat.id, cat.type.name) },
                             onDelete = { categoryToDelete = cat },
-                            onToggleFavorite = { viewModel.toggleFavorite(cat) }
+                            onToggleFavorite = { viewModel.toggleFavorite(cat) },
+                            modifier = Modifier
+                                .then(if (!isDragging) Modifier.animateItem() else Modifier)
+                                .zIndex(if (isDragging) 10f else 0f)
+                                .graphicsLayer {
+                                    translationY = if (isDragging) draggedItemOffsetY else 0f
+                                    scaleX = if (isDragging) 1.025f else 1f
+                                    scaleY = if (isDragging) 1.025f else 1f
+                                    shadowElevation = if (isDragging) 14f else 0f
+                                }
                         )
+                    }
+
+                    if (orderedCategories.size > 1) {
+                        item(key = "categories_reorder_hint") {
+                            Text(
+                                text = "برای تغییر ترتیب دسته‌بندی‌ها، روی هر کارت نگه دارید و بکشید",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp, bottom = 4.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -219,7 +341,8 @@ fun CategoriesScreenContent(
             containerColor = if (selectedTab == 0) MaterialTheme.expenseColor else MaterialTheme.incomeColor,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(16.dp),
+                .padding(16.dp)
+                .testTag("add_category_fab"),
             shape = RoundedCornerShape(16.dp)
         ) {
             Icon(imageVector = Icons.Default.Add, contentDescription = "افزودن دسته", tint = Color.White)
@@ -227,13 +350,14 @@ fun CategoriesScreenContent(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CategoryGridCard(
     category: CategoryEntity,
     onClick: () -> Unit,
     onDelete: () -> Unit,
     onToggleFavorite: () -> Unit,
+    isDragging: Boolean = false,
+    showReorderHandle: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val categoryColor = Color(category.color)
@@ -241,17 +365,19 @@ fun CategoryGridCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 84.dp)
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onDelete
-            ),
+            .heightIn(min = 76.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(enabled = !isDragging, onClick = onClick),
         shape = RoundedCornerShape(16.dp),
         border = subtleCardBorder(),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = if (isDragging) {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isDragging) 4.dp else 0.dp)
     ) {
         Row(
             modifier = Modifier
@@ -259,9 +385,19 @@ fun CategoryGridCard(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (showReorderHandle) {
+                Icon(
+                    imageVector = Icons.Default.DragHandle,
+                    contentDescription = "تغییر ترتیب",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+
             Box(
                 modifier = Modifier
-                    .size(52.dp)
+                    .size(48.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(categoryColor),
                 contentAlignment = Alignment.Center
@@ -270,7 +406,7 @@ fun CategoryGridCard(
                     imageVector = getCategoryIcon(category.icon),
                     contentDescription = category.name,
                     tint = Color.White,
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier.size(24.dp)
                 )
             }
 

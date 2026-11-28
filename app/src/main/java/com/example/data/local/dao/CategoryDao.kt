@@ -21,13 +21,16 @@ interface CategoryDao {
     @Update
     suspend fun update(category: CategoryEntity)
 
+    @Update
+    suspend fun updateAll(categories: List<CategoryEntity>)
+
     @Delete
     suspend fun delete(category: CategoryEntity)
 
-    @Query("SELECT * FROM categories ORDER BY isFavorite DESC, name ASC")
+    @Query("SELECT * FROM categories ORDER BY sortOrder ASC, isFavorite DESC, name ASC")
     fun getAll(): Flow<List<CategoryEntity>>
 
-    @Query("SELECT * FROM categories WHERE type = :type OR type = 'BOTH' ORDER BY isFavorite DESC, name ASC")
+    @Query("SELECT * FROM categories WHERE type = :type OR type = 'BOTH' ORDER BY sortOrder ASC, isFavorite DESC, name ASC")
     fun getByType(type: CategoryType): Flow<List<CategoryEntity>>
 
     @Query("UPDATE categories SET isFavorite = :isFavorite WHERE id = :id")

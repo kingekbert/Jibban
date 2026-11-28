@@ -62,6 +62,7 @@ fun TransactionCard(
     onClick: () -> Unit = {},
     onToggleBookmark: (() -> Unit)? = null,
     showDate: Boolean = true,
+    showBookmarkIndicator: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val tx = transactionWithDetails.transaction
@@ -292,7 +293,7 @@ fun TransactionCard(
                                         .scale(bookmarkScale.value)
                                 )
                             }
-                        } else if (tx.isBookmarked) {
+                        } else if (showBookmarkIndicator && tx.isBookmarked) {
                             Icon(
                                 imageVector = Icons.Filled.Bookmark,
                                 contentDescription = "نشانه‌دار",

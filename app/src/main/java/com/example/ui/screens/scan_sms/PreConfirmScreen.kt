@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -366,35 +367,41 @@ fun PreConfirmScreen(
             Surface(
                 tonalElevation = 3.dp,
                 shadowElevation = 6.dp,
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.imePadding()
+                color = MaterialTheme.colorScheme.surface
             ) {
-                Button(
-                    onClick = { viewModel.quickSaveTransaction() },
-                    enabled = canSave,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .imePadding()
                         .padding(horizontal = 16.dp, vertical = 12.dp)
-                        .height(52.dp)
-                        .testTag("pre_confirm_save_button"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = when {
-                            state.isSaving -> "در حال ثبت..."
-                            state.transactionType == TransactionType.TRANSFER -> "تأیید و ثبت انتقال"
-                            else -> "تأیید و ثبت تراکنش"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Button(
+                        onClick = { viewModel.quickSaveTransaction() },
+                        enabled = canSave,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("pre_confirm_save_button"),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = when {
+                                state.isSaving -> "در حال ثبت..."
+                                state.transactionType == TransactionType.TRANSFER -> "تأیید و ثبت انتقال"
+                                else -> "تأیید و ثبت تراکنش"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         },

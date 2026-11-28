@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -211,30 +212,36 @@ fun AddTransactionScreen(
         },
         bottomBar = {
             Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .imePadding(),
+                modifier = Modifier.fillMaxWidth(),
                 tonalElevation = 3.dp,
-                shadowElevation = 6.dp
+                shadowElevation = 6.dp,
+                color = MaterialTheme.colorScheme.surface
             ) {
-                Button(
-                    onClick = { viewModel.saveTransaction() },
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .imePadding()
                         .padding(horizontal = 16.dp, vertical = 10.dp)
-                        .height(52.dp)
-                        .testTag("save_transaction_button"),
-                    enabled = !state.isLoading && !state.isSuccess,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = activeColor)
                 ) {
-                    Icon(imageVector = Icons.Default.Check, contentDescription = "ثبت")
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "ثبت تراکنش",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Button(
+                        onClick = { viewModel.saveTransaction() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("save_transaction_button"),
+                        enabled = !state.isLoading && !state.isSuccess,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = activeColor)
+                    ) {
+                        Icon(imageVector = Icons.Default.Check, contentDescription = "ثبت")
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "ثبت تراکنش",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         },

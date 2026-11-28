@@ -734,14 +734,15 @@ fun TransactionsScreen(
                                                 transactionWithDetails = item,
                                                 zoomLevel = state.zoomLevel,
                                                 onClick = { onNavigateToEditTransaction(item.transaction.id) },
-                                                onToggleBookmark = { viewModel.toggleBookmark(item.transaction) }
+                                                onToggleBookmark = null
                                             )
                                         } else {
                                             TransactionCard(
                                                 transactionWithDetails = item,
                                                 onClick = { onNavigateToEditTransaction(item.transaction.id) },
-                                                onToggleBookmark = { viewModel.toggleBookmark(item.transaction) },
-                                                showDate = false
+                                                onToggleBookmark = null,
+                                                showDate = false,
+                                                showBookmarkIndicator = false
                                             )
                                         }
                                     }
@@ -914,13 +915,6 @@ private fun CompactTransactionCard(
                             modifier = Modifier.size((15 * zoomLevel).coerceIn(15f, 22f).dp)
                         )
                     }
-                } else if (tx.isBookmarked) {
-                    Icon(
-                        imageVector = Icons.Filled.Bookmark,
-                        contentDescription = "نشانه‌دار",
-                        tint = Color(0xFFF59E0B),
-                        modifier = Modifier.size((14 * zoomLevel).coerceIn(14f, 20f).dp)
-                    )
                 }
             }
         }

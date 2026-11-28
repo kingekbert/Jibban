@@ -107,6 +107,8 @@ class AddCategoryViewModel(
                     monthlyBudget = if (state.type != CategoryType.INCOME) state.monthlyBudget.coerceAtLeast(0L) else 0L
                 )
             } else {
+                val existingAll = categoryRepository.allCategories.firstOrNull().orEmpty()
+                val nextSortOrder = (existingAll.maxOfOrNull { it.sortOrder } ?: -1) + 1
                 CategoryEntity(
                     id = state.categoryId ?: 0L,
                     name = state.name.trim(),
@@ -115,6 +117,7 @@ class AddCategoryViewModel(
                     icon = state.icon,
                     isDefault = state.isDefault,
                     monthlyBudget = if (state.type != CategoryType.INCOME) state.monthlyBudget.coerceAtLeast(0L) else 0L,
+                    sortOrder = nextSortOrder,
                     createdAt = System.currentTimeMillis()
                 )
             }

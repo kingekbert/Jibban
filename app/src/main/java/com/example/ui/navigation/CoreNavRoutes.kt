@@ -132,7 +132,8 @@ internal fun NavGraphBuilder.addCoreRoutes(
                 transactionId = transactionId,
                 transactionRepository = app.appModule.transactionRepository,
                 accountRepository = app.appModule.accountRepository,
-                categoryRepository = app.appModule.categoryRepository
+                categoryRepository = app.appModule.categoryRepository,
+                groupExpenseRepository = app.appModule.groupExpenseRepository
             )
         )
         EditTransactionScreen(

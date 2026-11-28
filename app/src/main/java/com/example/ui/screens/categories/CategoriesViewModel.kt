@@ -39,6 +39,15 @@ class CategoriesViewModel(
         }
     }
 
+    fun reorderCategories(reordered: List<CategoryEntity>) {
+        viewModelScope.launch {
+            val updated = reordered.mapIndexed { index, category ->
+                category.copy(sortOrder = index)
+            }
+            categoryRepository.updateCategories(updated)
+        }
+    }
+
     class Factory(
         private val categoryRepository: CategoryRepository
     ) : ViewModelProvider.Factory {

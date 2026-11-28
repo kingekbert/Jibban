@@ -18,8 +18,14 @@ import com.example.util.SmsHashUtil
 import com.example.util.toPersianDigits
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 object WidgetBackgroundScanner {
+    private val isScanning = AtomicBoolean(false)
+
+    fun isCurrentlyScanning(context: Context): Boolean {
+        return isScanning.get() || WidgetStatusHelper.isScanInProgress(context)
+    }
 
     private fun isOtpSms(text: String): Boolean {
         val otpKeywords = listOf(
@@ -30,6 +36,14 @@ object WidgetBackgroundScanner {
     }
 
     suspend fun performBackgroundScan(context: Context) = withContext(Dispatchers.IO) {
+        if (!isScanning.compareAndSet(false, true)) {
+            return@withContext
+        }
+        if (WidgetStatusHelper.isScanInProgress(context)) {
+            isScanning.set(false)
+            return@withContext
+        }
+
         // 1. Check permission
         val hasPermission = ContextCompat.checkSelfPermission(
             context,
@@ -37,6 +51,7 @@ object WidgetBackgroundScanner {
         ) == PackageManager.PERMISSION_GRANTED
 
         if (!hasPermission) {
+            isScanning.set(false)
             Handler(Looper.getMainLooper()).post {
                 Toast.makeText(
                     context,
@@ -54,7 +69,8 @@ object WidgetBackgroundScanner {
             return@withContext
         }
 
-        // Show "در حال اسکن..." temporarily on widget
+        WidgetStatusHelper.setScanInProgress(context, true)
+        // Show "در حال اسکن..." temporarily on widget and disable scan button
         WidgetStatusHelper.setTemporaryStatus(context, "در حال اسکن هوشمند پیامک‌ها...")
 
         try {
@@ -200,7 +216,6 @@ object WidgetBackgroundScanner {
             // Save to WidgetDataStore
             WidgetDataStore.saveItems(context, scannedUnregistered)
             WidgetStatusHelper.saveScanResult(context, scannedUnregistered.size)
-            WidgetStatusHelper.updateAllWidgets(context)
 
             Handler(Looper.getMainLooper()).post {
                 if (scannedUnregistered.isEmpty()) {
@@ -220,7 +235,6 @@ object WidgetBackgroundScanner {
             }
         } catch (e: Exception) {
             e.printStackTrace()
-            WidgetStatusHelper.updateAllWidgets(context)
             Handler(Looper.getMainLooper()).post {
                 Toast.makeText(
                     context,
@@ -228,6 +242,10 @@ object WidgetBackgroundScanner {
                     Toast.LENGTH_SHORT
                 ).show()
             }
+        } finally {
+            WidgetStatusHelper.setScanInProgress(context, false)
+            isScanning.set(false)
+            WidgetStatusHelper.updateAllWidgets(context)
         }
     }
 }

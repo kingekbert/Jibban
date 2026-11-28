@@ -44,6 +44,7 @@ data class BackupData(
     val savings_goal_entries: List<SavingsGoalEntryEntity>? = null,
     val group_expenses: List<GroupExpenseEntity>? = null,
     val group_expense_shares: List<GroupExpenseShareEntity>? = null,
+    @SerializedName(value = "account_sms_senders", alternate = ["accountSmsSenders"])
     val account_sms_senders: List<AccountSmsSenderEntity>? = null,
     val account_balance_snapshots: List<AccountBalanceSnapshotEntity>? = null,
     val account_balance_adjustments: List<AccountBalanceAdjustmentEntity>? = null
@@ -68,7 +69,7 @@ private class RoomBackupStorageAdapter(
     private val database: FinTrackDatabase
 ) : BackupStorageAdapter {
 
-    override suspend fun readSnapshot(): BackupData {
+    override suspend fun readSnapshot(): BackupData = database.withTransaction {
         val accounts = database.accountDao().getAll().first()
         val categories = database.categoryDao().getAll().first()
         val transactions = database.transactionDao().getAll().first()
@@ -84,7 +85,7 @@ private class RoomBackupStorageAdapter(
         val balanceSnapshots = database.accountBalanceSnapshotDao().getAll().first()
         val balanceAdjustments = database.accountBalanceAdjustmentDao().getAllList()
 
-        return BackupData(
+        BackupData(
             backupFormatVersion = BackupManager.CURRENT_BACKUP_FORMAT_VERSION,
             databaseSchemaVersion = BackupManager.CURRENT_DATABASE_SCHEMA_VERSION,
             version = BackupManager.LEGACY_BACKUP_VERSION,
@@ -108,6 +109,11 @@ private class RoomBackupStorageAdapter(
 
     override suspend fun replaceAllDataAtomically(backupData: BackupData) {
         database.withTransaction {
+            // Snapshot local accounts & SMS senders before clearing so legacy backups
+            // (where account_sms_senders == null) do not wipe existing bank sender bindings.
+            val previousLocalAccounts = database.accountDao().getAll().first()
+            val previousLocalSenders = database.accountSmsSenderDao().getAllSendersList()
+
             // 1. Delete children first in strict reverse foreign-key dependency order
             database.accountBalanceAdjustmentDao().deleteAll()
             database.accountBalanceSnapshotDao().deleteAll()
@@ -125,12 +131,64 @@ private class RoomBackupStorageAdapter(
             database.accountDao().deleteAll()
 
             // 2. Insert root parents first
-            backupData.accounts.forEach { database.accountDao().insert(it) }
+            val insertedAccountIds = mutableSetOf<Long>()
+            val restoredAccounts = backupData.accounts.map { acc ->
+                val insertedId = database.accountDao().insert(acc)
+                val effectiveId = if (acc.id > 0L) acc.id else insertedId
+                insertedAccountIds.add(effectiveId)
+                acc.copy(id = effectiveId)
+            }
             database.categoryDao().insertAll(backupData.categories)
 
-            // 3. Insert account-dependent SMS sender links
-            backupData.account_sms_senders?.takeIf { it.isNotEmpty() }?.let { senders ->
-                database.accountSmsSenderDao().insertAll(senders)
+            // 3. Insert account-dependent SMS sender links (normalized & deduplicated).
+            //    If restoring an older backup without account_sms_senders, preserve local bindings
+            //    for matching accounts (by ID, cardNumber, or normalized name).
+            val sendersToInsert: List<AccountSmsSenderEntity> = when (val backedUpSenders = backupData.account_sms_senders) {
+                null -> {
+                    if (previousLocalSenders.isEmpty()) {
+                        emptyList()
+                    } else {
+                        val oldAccountsById = previousLocalAccounts.associateBy { it.id }
+                        val restoredById = restoredAccounts.associateBy { it.id }
+                        val restoredByCard = restoredAccounts
+                            .mapNotNull { acc ->
+                                acc.cardNumber?.trim()?.takeIf { it.length >= 4 }?.let { it to acc }
+                            }
+                            .toMap()
+                        val restoredByName = restoredAccounts.associateBy { it.name.trim().lowercase() }
+
+                        previousLocalSenders.mapNotNull { localSender ->
+                            val oldAcc = oldAccountsById[localSender.accountId]
+                            val targetAcc = restoredById[localSender.accountId]
+                                ?: oldAcc?.cardNumber?.trim()?.let { restoredByCard[it] }
+                                ?: oldAcc?.name?.trim()?.lowercase()?.let { restoredByName[it] }
+                            val cleanAddr = localSender.address.trim()
+                            if (targetAcc != null && cleanAddr.isNotBlank()) {
+                                AccountSmsSenderEntity(
+                                    id = 0L,
+                                    accountId = targetAcc.id,
+                                    address = cleanAddr
+                                )
+                            } else {
+                                null
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    backedUpSenders.mapNotNull { sender ->
+                        val cleanAddr = sender.address.trim()
+                        if (cleanAddr.isNotBlank() && sender.accountId in insertedAccountIds) {
+                            sender.copy(address = cleanAddr)
+                        } else {
+                            null
+                        }
+                    }
+                }
+            }.distinctBy { it.accountId to it.address.lowercase() }
+
+            if (sendersToInsert.isNotEmpty()) {
+                database.accountSmsSenderDao().insertAll(sendersToInsert)
             }
 
             // 4. Insert core transactions (depend on accounts & categories)
@@ -379,7 +437,8 @@ class BackupManager internal constructor(
                 if (sender.accountId !in accountIds) {
                     return "ارجاع نامعتبر به حساب در جدول فرستنده‌های پیامک یافت شد."
                 }
-                if (!seenPairs.add(sender.accountId to sender.address)) {
+                val normalizedAddress = sender.address.trim().lowercase()
+                if (!seenPairs.add(sender.accountId to normalizedAddress)) {
                     return "رکورد تکراری در جدول فرستنده‌های پیامک حساب یافت شد."
                 }
             }

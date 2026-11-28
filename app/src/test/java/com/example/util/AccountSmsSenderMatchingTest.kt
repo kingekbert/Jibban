@@ -70,18 +70,24 @@ class AccountSmsSenderMatchingTest {
 
     @Test
     fun testQuerySelectionWhenAllAccountsHaveSenders() {
-        // Both accounts have senders
+        // Both accounts have senders -> restricts query with prefix/case variants
         val (selection, args) = SmsAccountMatcher.buildSmsQuerySelection(1000L, allAccounts, senders)
         assertTrue(selection.contains("address IN"))
         assertEquals("1000", args[0])
         assertTrue(args.contains("V.MELLI"))
+        assertTrue(args.contains("v.melli"))
         assertTrue(args.contains("+98700717"))
+        assertTrue(args.contains("0700717"))
+        assertTrue(args.contains("700717"))
+        assertTrue(args.contains("98700717"))
+        assertTrue(args.contains("0098700717"))
         assertTrue(args.contains("B.QMEHRIRAN"))
     }
 
     @Test
-    fun testQuerySelectionFallbackWhenSomeAccountsHaveNoSenders() {
-        // Account 3 has no senders registered
+    fun testQuerySelectionUsesConfiguredSendersEvenWhenOtherAccountsHaveNoSenders() {
+        // Account 3 (e.g. cash or non-SMS account) has no senders registered,
+        // but accounts 1 & 2 have configured bank SMS senders -> still filter for speed
         val accountSepah = AccountEntity(
             id = 3L,
             name = "بانک سپه",
@@ -93,10 +99,11 @@ class AccountSmsSenderMatchingTest {
         val mixedAccounts = allAccounts + accountSepah
 
         val (selection, args) = SmsAccountMatcher.buildSmsQuerySelection(1000L, mixedAccounts, senders)
-        // Must fallback to scanning entire inbox for the timeframe
-        assertEquals("date >= ?", selection)
-        assertEquals(1, args.size)
+        assertTrue(selection.contains("address IN"))
         assertEquals("1000", args[0])
+        assertTrue(args.contains("V.MELLI"))
+        assertTrue(args.contains("+98700717"))
+        assertTrue(args.contains("B.QMEHRIRAN"))
     }
 
     @Test

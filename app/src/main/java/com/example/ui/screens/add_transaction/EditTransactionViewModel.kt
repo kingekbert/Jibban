@@ -6,11 +6,14 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.entity.AccountEntity
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.CategoryType
+import com.example.data.local.entity.GroupExpenseShareMode
 import com.example.data.local.entity.TransactionEntity
 import com.example.data.local.entity.TransactionType
 import com.example.data.repository.AccountRepository
 import com.example.data.repository.CategoryRepository
+import com.example.data.repository.GroupExpenseRepository
 import com.example.data.repository.TransactionRepository
+import com.example.util.AmountFormatter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,21 +35,29 @@ data class EditTransactionUiState(
     val categories: List<CategoryEntity> = emptyList(),
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
+    val statusMessage: String? = null,
     val isSuccess: Boolean = false,
-    val isBookmarked: Boolean = false
+    val isBookmarked: Boolean = false,
+    // Group Expense (Dong)
+    val isGroupExpenseEnabled: Boolean = false,
+    val groupShareMode: GroupExpenseShareMode = GroupExpenseShareMode.EQUAL,
+    val groupShares: List<GroupShareInput> = emptyList(),
+    val recentPersonNames: List<String> = emptyList()
 )
 
 class EditTransactionViewModel(
     private val transactionId: Long,
     private val transactionRepository: TransactionRepository,
     private val accountRepository: AccountRepository,
-    private val categoryRepository: CategoryRepository
+    private val categoryRepository: CategoryRepository,
+    private val groupExpenseRepository: GroupExpenseRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(EditTransactionUiState(transactionId = transactionId))
     val uiState: StateFlow<EditTransactionUiState> = _uiState.asStateFlow()
 
     private var loadedTransaction: TransactionEntity? = null
+    private var hadInitialGroupExpense: Boolean = false
 
     init {
         loadData()
@@ -58,6 +69,7 @@ class EditTransactionViewModel(
 
             val accounts = accountRepository.allAccounts.firstOrNull() ?: emptyList()
             val categories = categoryRepository.allCategories.firstOrNull() ?: emptyList()
+            val recentNames = groupExpenseRepository.recentPersonNames.firstOrNull() ?: emptyList()
 
             val txWithDetails = transactionRepository.getTransactionByIdWithDetails(transactionId).firstOrNull()
             if (txWithDetails != null) {
@@ -69,6 +81,18 @@ class EditTransactionViewModel(
                 val filteredCats = filterCategories(categories, tx.type)
                 val selectedCat = categories.find { it.id == tx.categoryId }
                 val (h, m) = com.example.util.DateFormatter.extractHourAndMinute(tx.date)
+
+                val existingGroup = groupExpenseRepository.getByTransactionId(tx.id)
+                hadInitialGroupExpense = existingGroup != null
+                val groupEnabled = existingGroup != null && tx.type == TransactionType.EXPENSE
+                val groupMode = existingGroup?.groupExpense?.shareMode ?: GroupExpenseShareMode.EQUAL
+                val groupShares = existingGroup?.shares?.map { share ->
+                    GroupShareInput(
+                        id = "share_${share.id}",
+                        name = share.personName,
+                        amount = share.amount
+                    )
+                } ?: emptyList()
 
                 _uiState.value = EditTransactionUiState(
                     transactionId = tx.id,
@@ -84,7 +108,11 @@ class EditTransactionViewModel(
                     accounts = accounts,
                     categories = filteredCats,
                     isLoading = false,
-                    isBookmarked = tx.isBookmarked
+                    isBookmarked = tx.isBookmarked,
+                    isGroupExpenseEnabled = groupEnabled,
+                    groupShareMode = groupMode,
+                    groupShares = groupShares,
+                    recentPersonNames = recentNames
                 )
             } else {
                 _uiState.value = _uiState.value.copy(
@@ -104,13 +132,24 @@ class EditTransactionViewModel(
             _uiState.value = _uiState.value.copy(
                 type = type,
                 categories = filtered,
-                selectedCategory = selectedCat
+                selectedCategory = selectedCat,
+                isGroupExpenseEnabled = if (type == TransactionType.EXPENSE) _uiState.value.isGroupExpenseEnabled else false
             )
         }
     }
 
     fun setAmount(amount: Long) {
-        _uiState.value = _uiState.value.copy(amount = amount, errorMessage = null)
+        val current = _uiState.value
+        val updatedShares = if (current.isGroupExpenseEnabled && current.groupShareMode == GroupExpenseShareMode.EQUAL && current.groupShares.isNotEmpty()) {
+            recalculateEqualShares(current.groupShares, amount)
+        } else {
+            current.groupShares
+        }
+        _uiState.value = current.copy(
+            amount = amount,
+            groupShares = updatedShares,
+            errorMessage = null
+        )
     }
 
     fun setSelectedAccount(account: AccountEntity) {
@@ -157,8 +196,100 @@ class EditTransactionViewModel(
         _uiState.value = _uiState.value.copy(note = note)
     }
 
+    fun toggleBookmark() {
+        val current = _uiState.value
+        val newValue = !current.isBookmarked
+        _uiState.value = current.copy(
+            isBookmarked = newValue,
+            statusMessage = if (newValue) "تراکنش نشان‌دار شد" else "از نشان‌دارها حذف شد"
+        )
+        loadedTransaction = loadedTransaction?.copy(isBookmarked = newValue)
+        viewModelScope.launch {
+            transactionRepository.updateBookmark(transactionId, newValue)
+        }
+    }
+
+    // --- Group Expense (Dong) Functions ---
+    fun setGroupExpenseEnabled(enabled: Boolean) {
+        val current = _uiState.value
+        val updatedShares = if (enabled && current.groupShareMode == GroupExpenseShareMode.EQUAL && current.groupShares.isNotEmpty() && current.amount > 0) {
+            recalculateEqualShares(current.groupShares, current.amount)
+        } else {
+            current.groupShares
+        }
+        _uiState.value = current.copy(
+            isGroupExpenseEnabled = enabled,
+            groupShares = updatedShares,
+            errorMessage = null
+        )
+    }
+
+    fun setGroupShareMode(mode: GroupExpenseShareMode) {
+        val current = _uiState.value
+        val updatedShares = if (mode == GroupExpenseShareMode.EQUAL && current.groupShares.isNotEmpty() && current.amount > 0) {
+            recalculateEqualShares(current.groupShares, current.amount)
+        } else {
+            current.groupShares
+        }
+        _uiState.value = current.copy(
+            groupShareMode = mode,
+            groupShares = updatedShares,
+            errorMessage = null
+        )
+    }
+
+    fun addGroupPerson(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return
+        val current = _uiState.value
+        if (current.groupShares.any { it.name.equals(trimmed, ignoreCase = true) }) {
+            return
+        }
+        val newList = current.groupShares + GroupShareInput(name = trimmed)
+        val updated = if (current.groupShareMode == GroupExpenseShareMode.EQUAL && current.amount > 0) {
+            recalculateEqualShares(newList, current.amount)
+        } else {
+            newList
+        }
+        _uiState.value = current.copy(groupShares = updated, errorMessage = null)
+    }
+
+    fun removeGroupPerson(id: String) {
+        val current = _uiState.value
+        val newList = current.groupShares.filterNot { it.id == id }
+        val updated = if (current.groupShareMode == GroupExpenseShareMode.EQUAL && current.amount > 0 && newList.isNotEmpty()) {
+            recalculateEqualShares(newList, current.amount)
+        } else {
+            newList
+        }
+        _uiState.value = current.copy(groupShares = updated, errorMessage = null)
+    }
+
+    fun updateGroupPersonAmount(id: String, amount: Long) {
+        val current = _uiState.value
+        val newList = current.groupShares.map {
+            if (it.id == id) it.copy(amount = amount) else it
+        }
+        _uiState.value = current.copy(groupShares = newList, errorMessage = null)
+    }
+
+    private fun recalculateEqualShares(shares: List<GroupShareInput>, totalAmount: Long): List<GroupShareInput> {
+        if (shares.isEmpty()) return shares
+        val count = shares.size + 1
+        val baseShare = totalAmount / count
+        val remainder = totalAmount % count
+        return shares.mapIndexed { index, item ->
+            val shareAmount = if (index == 0) baseShare + remainder else baseShare
+            item.copy(amount = shareAmount)
+        }
+    }
+
     fun clearErrorMessage() {
         _uiState.value = _uiState.value.copy(errorMessage = null)
+    }
+
+    fun clearStatusMessage() {
+        _uiState.value = _uiState.value.copy(statusMessage = null)
     }
 
     fun deleteTransaction() {
@@ -193,6 +324,31 @@ class EditTransactionViewModel(
             return
         }
 
+        val isGroupExpense = state.type == TransactionType.EXPENSE && state.isGroupExpenseEnabled
+        if (isGroupExpense) {
+            if (state.groupShares.isEmpty()) {
+                _uiState.value = state.copy(errorMessage = "لطفاً حداقل نام یک دوست را برای هزینه مشترک وارد کنید")
+                return
+            }
+            if (state.groupShares.any { it.name.isBlank() }) {
+                _uiState.value = state.copy(errorMessage = "نام تمام افراد در هزینه مشترک باید مشخص باشد")
+                return
+            }
+            if (state.groupShareMode == GroupExpenseShareMode.CUSTOM) {
+                if (state.groupShares.any { it.amount < 0L }) {
+                    _uiState.value = state.copy(errorMessage = "مبلغ سهم افراد نمی‌تواند منفی باشد")
+                    return
+                }
+                val sumFriendsShares = state.groupShares.sumOf { it.amount }
+                if (sumFriendsShares > state.amount) {
+                    val diff = sumFriendsShares - state.amount
+                    val diffText = AmountFormatter.formatAmountWithCurrency(diff)
+                    _uiState.value = state.copy(errorMessage = "مجموع سهم دوستان بیشتر از کل مبلغ هزینه است ($diffText مازاد)")
+                    return
+                }
+            }
+        }
+
         viewModelScope.launch {
             _uiState.value = state.copy(isLoading = true, errorMessage = null)
 
@@ -202,21 +358,50 @@ class EditTransactionViewModel(
                 state.selectedMinute
             )
 
-            val updatedTransaction = TransactionEntity(
-                id = state.transactionId,
-                type = state.type,
-                amount = state.amount,
-                accountId = state.selectedAccount.id,
-                toAccountId = if (state.type == TransactionType.TRANSFER) state.selectedToAccount?.id else null,
-                categoryId = if (state.type != TransactionType.TRANSFER) state.selectedCategory?.id else null,
-                date = finalTimestamp,
-                note = state.note.ifBlank { null },
-                createdAt = loadedTransaction?.createdAt ?: System.currentTimeMillis(),
-                isBookmarked = state.isBookmarked,
-                smsHash = loadedTransaction?.smsHash
-            )
+            val base = loadedTransaction
+            val updatedTransaction = if (base != null) {
+                base.copy(
+                    type = state.type,
+                    amount = state.amount,
+                    accountId = state.selectedAccount.id,
+                    toAccountId = if (state.type == TransactionType.TRANSFER) state.selectedToAccount?.id else null,
+                    categoryId = if (state.type != TransactionType.TRANSFER) state.selectedCategory?.id else null,
+                    date = finalTimestamp,
+                    note = state.note.ifBlank { null },
+                    isBookmarked = state.isBookmarked
+                )
+            } else {
+                TransactionEntity(
+                    id = state.transactionId,
+                    type = state.type,
+                    amount = state.amount,
+                    accountId = state.selectedAccount.id,
+                    toAccountId = if (state.type == TransactionType.TRANSFER) state.selectedToAccount?.id else null,
+                    categoryId = if (state.type != TransactionType.TRANSFER) state.selectedCategory?.id else null,
+                    date = finalTimestamp,
+                    note = state.note.ifBlank { null },
+                    createdAt = System.currentTimeMillis(),
+                    isBookmarked = state.isBookmarked
+                )
+            }
 
             transactionRepository.updateTransaction(updatedTransaction)
+
+            if (isGroupExpense) {
+                val finalShares = if (state.groupShareMode == GroupExpenseShareMode.EQUAL) {
+                    recalculateEqualShares(state.groupShares, state.amount)
+                } else {
+                    state.groupShares
+                }
+                groupExpenseRepository.updateGroupExpensePreservingSettlements(
+                    transactionId = state.transactionId,
+                    shareMode = state.groupShareMode,
+                    shares = finalShares.map { it.name to it.amount }
+                )
+            } else if (hadInitialGroupExpense) {
+                groupExpenseRepository.deleteGroupExpenseByTransaction(state.transactionId)
+            }
+
             _uiState.value = _uiState.value.copy(isLoading = false, isSuccess = true)
         }
     }
@@ -263,7 +448,8 @@ class EditTransactionViewModel(
         private val transactionId: Long,
         private val transactionRepository: TransactionRepository,
         private val accountRepository: AccountRepository,
-        private val categoryRepository: CategoryRepository
+        private val categoryRepository: CategoryRepository,
+        private val groupExpenseRepository: GroupExpenseRepository
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -271,7 +457,8 @@ class EditTransactionViewModel(
                 transactionId,
                 transactionRepository,
                 accountRepository,
-                categoryRepository
+                categoryRepository,
+                groupExpenseRepository
             ) as T
         }
     }

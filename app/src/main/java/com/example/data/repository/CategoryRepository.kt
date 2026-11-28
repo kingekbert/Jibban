@@ -24,6 +24,10 @@ class CategoryRepository(private val categoryDao: CategoryDao) {
         categoryDao.update(category)
     }
 
+    suspend fun updateCategories(categories: List<CategoryEntity>) = withContext(Dispatchers.IO) {
+        categoryDao.updateAll(categories)
+    }
+
     suspend fun updateBudget(categoryId: Long, budget: Long) = withContext(Dispatchers.IO) {
         categoryDao.updateBudget(categoryId, budget)
     }

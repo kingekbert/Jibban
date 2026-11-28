@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -225,30 +226,36 @@ fun AddAccountScreen(
             Surface(
                 tonalElevation = 3.dp,
                 shadowElevation = 6.dp,
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.imePadding()
+                color = MaterialTheme.colorScheme.surface
             ) {
-                Button(
-                    onClick = { viewModel.saveAccount() },
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .imePadding()
                         .padding(horizontal = 16.dp, vertical = 12.dp)
-                        .height(52.dp)
-                        .testTag("add_account_save_button"),
-                    enabled = !state.isLoading,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = saveBtnContainer,
-                        contentColor = saveBtnContent
-                    )
                 ) {
-                    Icon(imageVector = Icons.Default.Check, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (state.isEditing) "ذخیره تغییرات" else "ذخیره حساب",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Button(
+                        onClick = { viewModel.saveAccount() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("add_account_save_button"),
+                        enabled = !state.isLoading,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = saveBtnContainer,
+                            contentColor = saveBtnContent
+                        )
+                    ) {
+                        Icon(imageVector = Icons.Default.Check, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (state.isEditing) "ذخیره تغییرات" else "ذخیره حساب",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         },

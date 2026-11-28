@@ -18,5 +18,6 @@ data class CategoryEntity(
     val isDefault: Boolean = false,
     val isFavorite: Boolean = false,
     val monthlyBudget: Long = 0L,
+    val sortOrder: Int = 0,
     val createdAt: Long = System.currentTimeMillis()
 )

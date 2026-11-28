@@ -325,13 +325,42 @@ internal fun GroupExpenseSection(
     onUpdatePersonAmount: (String, Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    GroupExpenseSection(
+        amount = state.amount,
+        isGroupExpenseEnabled = state.isGroupExpenseEnabled,
+        groupShareMode = state.groupShareMode,
+        groupShares = state.groupShares,
+        recentPersonNames = state.recentPersonNames,
+        onToggleEnabled = onToggleEnabled,
+        onSelectShareMode = onSelectShareMode,
+        onAddPerson = onAddPerson,
+        onRemovePerson = onRemovePerson,
+        onUpdatePersonAmount = onUpdatePersonAmount,
+        modifier = modifier
+    )
+}
+
+@Composable
+internal fun GroupExpenseSection(
+    amount: Long,
+    isGroupExpenseEnabled: Boolean,
+    groupShareMode: GroupExpenseShareMode,
+    groupShares: List<GroupShareInput>,
+    recentPersonNames: List<String>,
+    onToggleEnabled: (Boolean) -> Unit,
+    onSelectShareMode: (GroupExpenseShareMode) -> Unit,
+    onAddPerson: (String) -> Unit,
+    onRemovePerson: (String) -> Unit,
+    onUpdatePersonAmount: (String, Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
     var newPersonName by remember { mutableStateOf("") }
 
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (state.isGroupExpenseEnabled)
+            containerColor = if (isGroupExpenseEnabled)
                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
             else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
         )
@@ -345,7 +374,7 @@ internal fun GroupExpenseSection(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onToggleEnabled(!state.isGroupExpenseEnabled) },
+                    .clickable { onToggleEnabled(!isGroupExpenseEnabled) },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -356,7 +385,7 @@ internal fun GroupExpenseSection(
                     Icon(
                         imageVector = Icons.Default.Group,
                         contentDescription = null,
-                        tint = if (state.isGroupExpenseEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (isGroupExpenseEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Column {
@@ -366,8 +395,8 @@ internal fun GroupExpenseSection(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (state.isGroupExpenseEnabled && state.groupShares.isNotEmpty()) {
-                                "${state.groupShares.size.toPersianDigits()} نفر اضافه شده"
+                            text = if (isGroupExpenseEnabled && groupShares.isNotEmpty()) {
+                                "${groupShares.size.toPersianDigits()} نفر اضافه شده"
                             } else {
                                 "تقسیم مبلغ بین افراد و ثبت طلب"
                             },
@@ -377,21 +406,21 @@ internal fun GroupExpenseSection(
                     }
                 }
                 Switch(
-                    checked = state.isGroupExpenseEnabled,
+                    checked = isGroupExpenseEnabled,
                     onCheckedChange = onToggleEnabled,
                     modifier = Modifier.testTag("group_expense_switch")
                 )
             }
 
             AnimatedVisibility(
-                visible = state.isGroupExpenseEnabled,
+                visible = isGroupExpenseEnabled,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut()
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     AppSegmentedControl(
                         items = listOf("تقسیم مساوی", "سهم دلخواه"),
-                        selectedIndex = if (state.groupShareMode == GroupExpenseShareMode.EQUAL) 0 else 1,
+                        selectedIndex = if (groupShareMode == GroupExpenseShareMode.EQUAL) 0 else 1,
                         onSelect = { idx ->
                             onSelectShareMode(
                                 if (idx == 0) GroupExpenseShareMode.EQUAL else GroupExpenseShareMode.CUSTOM
@@ -427,9 +456,9 @@ internal fun GroupExpenseSection(
                         }
                     }
 
-                    val availableSuggestions = remember(state.recentPersonNames, state.groupShares) {
-                        state.recentPersonNames.filter { name ->
-                            state.groupShares.none { it.name.equals(name, ignoreCase = true) }
+                    val availableSuggestions = remember(recentPersonNames, groupShares) {
+                        recentPersonNames.filter { name ->
+                            groupShares.none { it.name.equals(name, ignoreCase = true) }
                         }
                     }
                     if (availableSuggestions.isNotEmpty()) {
@@ -460,7 +489,7 @@ internal fun GroupExpenseSection(
                         }
                     }
 
-                    if (state.groupShares.isEmpty()) {
+                    if (groupShares.isEmpty()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -475,7 +504,7 @@ internal fun GroupExpenseSection(
                         }
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            state.groupShares.forEach { person ->
+                            groupShares.forEach { person ->
                                 Card(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(10.dp),
@@ -505,7 +534,7 @@ internal fun GroupExpenseSection(
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     fontWeight = FontWeight.Bold
                                                 )
-                                                if (state.groupShareMode == GroupExpenseShareMode.EQUAL) {
+                                                if (groupShareMode == GroupExpenseShareMode.EQUAL) {
                                                     Text(
                                                         text = AmountFormatter.formatAmountWithCurrency(person.amount),
                                                         style = MaterialTheme.typography.bodySmall,
@@ -515,7 +544,7 @@ internal fun GroupExpenseSection(
                                             }
                                         }
 
-                                        if (state.groupShareMode == GroupExpenseShareMode.CUSTOM) {
+                                        if (groupShareMode == GroupExpenseShareMode.CUSTOM) {
                                             OutlinedTextField(
                                                 value = if (person.amount > 0L) person.amount.toString() else "",
                                                 onValueChange = { input ->
@@ -544,9 +573,9 @@ internal fun GroupExpenseSection(
                             }
                         }
 
-                        if (state.groupShareMode == GroupExpenseShareMode.CUSTOM) {
-                            val sumFriends = state.groupShares.sumOf { it.amount }
-                            val myShare = state.amount - sumFriends
+                        if (groupShareMode == GroupExpenseShareMode.CUSTOM) {
+                            val sumFriends = groupShares.sumOf { it.amount }
+                            val myShare = amount - sumFriends
 
                             if (myShare < 0L) {
                                 Card(

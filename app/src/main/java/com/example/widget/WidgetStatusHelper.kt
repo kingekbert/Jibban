@@ -26,6 +26,46 @@ object WidgetStatusHelper {
     private const val KEY_LAST_SCAN_TIME = "last_scan_time"
     private const val KEY_LAST_NEW_COUNT = "last_new_count"
     private const val KEY_CURRENT_TX_INDEX = "widget_current_tx_index"
+    private const val KEY_SCAN_IN_PROGRESS_AT = "widget_scan_in_progress_at"
+    private const val SCAN_LOCK_TIMEOUT_MS = 35_000L
+
+    fun isScanInProgress(context: Context): Boolean {
+        return try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val startedAt = prefs.getLong(KEY_SCAN_IN_PROGRESS_AT, 0L)
+            startedAt > 0L && (System.currentTimeMillis() - startedAt) < SCAN_LOCK_TIMEOUT_MS
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun setScanInProgress(context: Context, inProgress: Boolean) {
+        try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val value = if (inProgress) System.currentTimeMillis() else 0L
+            prefs.edit().putLong(KEY_SCAN_IN_PROGRESS_AT, value).commit()
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    private fun buildScanPendingIntent(context: Context, isBusy: Boolean): PendingIntent {
+        val action = if (isBusy) {
+            SmsScanWidgetProvider.ACTION_SCAN_BUSY_NOOP
+        } else {
+            SmsScanWidgetProvider.ACTION_TRIGGER_SCAN
+        }
+        val requestCode = if (isBusy) 201 else 200
+        val scanIntent = Intent(context, SmsScanWidgetProvider::class.java).apply {
+            this.action = action
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            scanIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
 
     fun getCurrentTransactionIndex(context: Context): Int {
         return try {
@@ -183,9 +223,13 @@ object WidgetStatusHelper {
             if (appWidgetIds != null && appWidgetIds.isNotEmpty()) {
                 val isDark = isDarkThemeActive(context)
                 val titleColor = if (isDark) 0xFF6DD59B.toInt() else 0xFF145A32.toInt()
+                val busyPendingIntent = buildScanPendingIntent(context, isBusy = true)
                 for (id in appWidgetIds) {
                     val views = RemoteViews(context.packageName, R.layout.widget_sms_scan)
                     views.setTextViewText(R.id.widget_tv_status, status)
+                    views.setInt(R.id.widget_btn_scan, "setBackgroundResource", R.drawable.widget_btn_scan_busy_bg)
+                    views.setTextViewText(R.id.widget_tv_scan_label, "در حال اسکن...")
+                    views.setOnClickPendingIntent(R.id.widget_btn_scan, busyPendingIntent)
                     views.setViewVisibility(R.id.widget_card_flipper, View.GONE)
                     views.setViewVisibility(R.id.widget_empty_view, View.VISIBLE)
                     views.setTextViewText(R.id.widget_tv_empty_title, "در حال بررسی پیامک‌های بانکی...")
@@ -286,17 +330,21 @@ object WidgetStatusHelper {
             )
             views.setOnClickPendingIntent(R.id.widget_header, appPendingIntent)
 
-            // 2. Compact Scan Pill: 100% Background Scan via Broadcast
-            val scanIntent = Intent(context, SmsScanWidgetProvider::class.java).apply {
-                action = SmsScanWidgetProvider.ACTION_TRIGGER_SCAN
-            }
-            val scanPendingIntent = PendingIntent.getBroadcast(
-                context,
-                200,
-                scanIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            // 2. Compact Scan Pill: 100% Background Scan via Broadcast (disabled while scanning)
+            val isScanningNow = isScanInProgress(context)
+            views.setInt(
+                R.id.widget_btn_scan,
+                "setBackgroundResource",
+                if (isScanningNow) R.drawable.widget_btn_scan_busy_bg else R.drawable.widget_btn_scan_bg
             )
-            views.setOnClickPendingIntent(R.id.widget_btn_scan, scanPendingIntent)
+            views.setTextViewText(
+                R.id.widget_tv_scan_label,
+                if (isScanningNow) "در حال اسکن..." else "اسکن"
+            )
+            views.setOnClickPendingIntent(
+                R.id.widget_btn_scan,
+                buildScanPendingIntent(context, isBusy = isScanningNow)
+            )
 
             // 3. Title & inline Status
             views.setTextViewText(R.id.widget_tv_title, context.getString(R.string.app_name))
@@ -382,13 +430,12 @@ object WidgetStatusHelper {
                     views.setViewVisibility(R.id.tv_widget_tx_note, View.GONE)
                 }
 
-                // 2x3 Category Pill Grid (Top 5 Favorite/Primary Categories + "همه دسته‌ها")
+                // 2x3 Category Pill Grid (Top 5 Categories honoring custom sortOrder + "همه دسته‌ها")
                 val matchingCats = allCategories.filter {
                     if (isIncome) it.type == CategoryType.INCOME || it.type == CategoryType.BOTH
                     else it.type == CategoryType.EXPENSE || it.type == CategoryType.BOTH
                 }
-                val topCats = (matchingCats.filter { it.isFavorite } + matchingCats.filter { !it.isFavorite })
-                    .take(catButtonIds.size)
+                val topCats = matchingCats.take(catButtonIds.size)
 
                 for (i in catButtonIds.indices) {
                     val btnId = catButtonIds[i]

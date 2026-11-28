@@ -12,6 +12,7 @@ class SmsScanWidgetProvider : AppWidgetProvider() {
 
     companion object {
         const val ACTION_TRIGGER_SCAN = "com.example.widget.ACTION_TRIGGER_SCAN"
+        const val ACTION_SCAN_BUSY_NOOP = "com.example.widget.ACTION_SCAN_BUSY_NOOP"
         const val ACTION_ITEM_CLICK = "com.example.widget.ACTION_ITEM_CLICK"
         const val ACTION_REGISTER_ITEM = "com.example.widget.ACTION_REGISTER_ITEM"
         const val ACTION_NEXT_TX = "com.example.widget.ACTION_NEXT_TX"
@@ -20,6 +21,10 @@ class SmsScanWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
+            ACTION_SCAN_BUSY_NOOP -> {
+                // Deliberately ignore taps while a background scan is active
+                return
+            }
             ACTION_NEXT_TX -> {
                 WidgetStatusHelper.nextTransaction(context)
             }
@@ -27,6 +32,9 @@ class SmsScanWidgetProvider : AppWidgetProvider() {
                 WidgetStatusHelper.prevTransaction(context)
             }
             ACTION_TRIGGER_SCAN -> {
+                if (WidgetBackgroundScanner.isCurrentlyScanning(context)) {
+                    return
+                }
                 val pendingResult = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
                     try {

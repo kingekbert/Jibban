@@ -1,5 +1,10 @@
 package com.example.ui.screens.add_transaction
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,12 +28,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,6 +61,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,8 +79,11 @@ import com.example.ui.components.JalaliDatePickerDialog
 import com.example.ui.theme.ExpenseColor
 import com.example.ui.theme.IncomeColor
 import com.example.ui.theme.TransferColor
+import com.example.ui.theme.goldAccent
 import com.example.util.DateFormatter
 import com.example.util.toPersianDigits
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,6 +95,8 @@ fun EditTransactionScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val focusManager = LocalFocusManager.current
+    val scrollState = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
     var showAllCategories by remember { mutableStateOf(false) }
@@ -154,6 +169,13 @@ fun EditTransactionScreen(
         }
     }
 
+    LaunchedEffect(state.statusMessage) {
+        state.statusMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearStatusMessage()
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -182,6 +204,79 @@ fun EditTransactionScreen(
                             expanded = showOverflowMenu,
                             onDismissRequest = { showOverflowMenu = false }
                         ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (state.isBookmarked) "حذف از نشان‌دارها"
+                                        else "نشان‌دار کردن تراکنش"
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (state.isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                                        contentDescription = null,
+                                        tint = if (state.isBookmarked) MaterialTheme.goldAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                trailingIcon = if (state.isBookmarked) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = "نشان‌دار",
+                                            tint = MaterialTheme.goldAccent
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    showOverflowMenu = false
+                                    viewModel.toggleBookmark()
+                                },
+                                modifier = Modifier.testTag("edit_tx_bookmark_menu_item")
+                            )
+
+                            if (state.type == TransactionType.EXPENSE) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (state.isGroupExpenseEnabled) "لغو هزینه مشترک (دنگ)"
+                                            else "ثبت به عنوان هزینه مشترک (دنگ)"
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Groups,
+                                            contentDescription = null,
+                                            tint = if (state.isGroupExpenseEnabled) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    },
+                                    trailingIcon = if (state.isGroupExpenseEnabled) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "فعال",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    } else null,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        val nextEnabled = !state.isGroupExpenseEnabled
+                                        viewModel.setGroupExpenseEnabled(nextEnabled)
+                                        if (nextEnabled) {
+                                            coroutineScope.launch {
+                                                delay(150)
+                                                scrollState.animateScrollTo(scrollState.maxValue)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("edit_tx_group_expense_menu_item")
+                                )
+                            }
+
                             DropdownMenuItem(
                                 text = { Text("ثبت مجدد (تکرار با تاریخ اکنون)") },
                                 leadingIcon = {
@@ -226,27 +321,33 @@ fun EditTransactionScreen(
             Surface(
                 tonalElevation = 3.dp,
                 shadowElevation = 6.dp,
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.imePadding()
+                color = MaterialTheme.colorScheme.surface
             ) {
-                Button(
-                    onClick = { viewModel.saveTransaction() },
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .imePadding()
                         .padding(horizontal = 16.dp, vertical = 12.dp)
-                        .height(52.dp)
-                        .testTag("edit_tx_save_button"),
-                    enabled = !state.isLoading,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = activeColor)
                 ) {
-                    Icon(imageVector = Icons.Default.Check, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "به‌روزرسانی تراکنش",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Button(
+                        onClick = { viewModel.saveTransaction() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("edit_tx_save_button"),
+                        enabled = !state.isLoading,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = activeColor)
+                    ) {
+                        Icon(imageVector = Icons.Default.Check, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "به‌روزرسانی تراکنش",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         },
@@ -257,7 +358,7 @@ fun EditTransactionScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -414,6 +515,26 @@ fun EditTransactionScreen(
                 keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 shape = RoundedCornerShape(12.dp)
             )
+
+            // 7. Collapsible Group Expense (Dong) Section
+            AnimatedVisibility(
+                visible = state.type == TransactionType.EXPENSE && state.isGroupExpenseEnabled,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                GroupExpenseSection(
+                    amount = state.amount,
+                    isGroupExpenseEnabled = state.isGroupExpenseEnabled,
+                    groupShareMode = state.groupShareMode,
+                    groupShares = state.groupShares,
+                    recentPersonNames = state.recentPersonNames,
+                    onToggleEnabled = { viewModel.setGroupExpenseEnabled(it) },
+                    onSelectShareMode = { viewModel.setGroupShareMode(it) },
+                    onAddPerson = { viewModel.addGroupPerson(it) },
+                    onRemovePerson = { viewModel.removeGroupPerson(it) },
+                    onUpdatePersonAmount = { id, amount -> viewModel.updateGroupPersonAmount(id, amount) }
+                )
+            }
 
             Spacer(modifier = Modifier.height(8.dp))
         }

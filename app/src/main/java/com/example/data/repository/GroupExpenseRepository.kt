@@ -215,6 +215,61 @@ data class MatchedShareResult(
         }
     }
 
+    /**
+     * Updates an existing transaction's group expense while preserving settlement state
+     * (`isSettled` and `settledTransactionId`) for matching participant entries.
+     */
+    suspend fun updateGroupExpensePreservingSettlements(
+        transactionId: Long,
+        shareMode: GroupExpenseShareMode,
+        shares: List<Pair<String, Long>>
+    ) {
+        if (shares.isEmpty()) {
+            deleteGroupExpenseByTransaction(transactionId)
+            return
+        }
+
+        runAtomic {
+            val existing = groupExpenseDao.getByTransactionId(transactionId)
+            val createdAt = existing?.groupExpense?.createdAt ?: System.currentTimeMillis()
+            val previousByKey = mutableMapOf<String, ArrayDeque<GroupExpenseShareEntity>>()
+            existing?.shares?.forEach { prevShare ->
+                val key = prevShare.personName.trim().lowercase()
+                previousByKey.getOrPut(key) { ArrayDeque() }.addLast(prevShare)
+            }
+
+            groupExpenseDao.deleteByTransactionId(transactionId)
+
+            val groupExpenseId = groupExpenseDao.insertGroupExpense(
+                GroupExpenseEntity(
+                    transactionId = transactionId,
+                    shareMode = shareMode,
+                    createdAt = createdAt
+                )
+            )
+            if (groupExpenseId <= 0L) {
+                throw IllegalStateException("خطا در ثبت اطلاعات هزینه مشترک")
+            }
+
+            val shareEntities = shares.map { (name, amount) ->
+                val trimmed = name.trim()
+                val matchedPrev = previousByKey[trimmed.lowercase()]?.removeFirstOrNull()
+                GroupExpenseShareEntity(
+                    groupExpenseId = groupExpenseId,
+                    personName = trimmed,
+                    amount = amount,
+                    isSettled = matchedPrev?.isSettled ?: false,
+                    settledTransactionId = matchedPrev?.settledTransactionId
+                )
+            }
+
+            val insertedShareIds = groupExpenseDao.insertShares(shareEntities)
+            if (insertedShareIds.size != shareEntities.size || insertedShareIds.any { it <= 0L }) {
+                throw IllegalStateException("خطا در ثبت سهم‌های هزینه مشترک")
+            }
+        }
+    }
+
     private suspend fun insertGroupExpenseAndSharesInternal(
         transactionId: Long,
         shareMode: GroupExpenseShareMode,

@@ -55,6 +55,7 @@ class AddAccountViewModel(
     val uiState: StateFlow<AddAccountUiState> = _uiState.asStateFlow()
 
     private var conversationsJob: Job? = null
+    private var loadedAccount: AccountEntity? = null
 
     init {
         if (editAccountId != null && editAccountId > 0) {
@@ -67,6 +68,7 @@ class AddAccountViewModel(
             val account = accountRepository.getAccountById(id).firstOrNull()
             val existingSenders = accountSmsSenderRepository.getSendersForAccountList(id)
             account?.let { acc ->
+                loadedAccount = acc
                 val hasAnyLogo = acc.logoResName != null || acc.logoImage != null
                 _uiState.value = _uiState.value.copy(
                     accountId = acc.id,
@@ -249,6 +251,7 @@ class AddAccountViewModel(
                 ?: BankLogos.detectBank(state.cardNumber, state.name)?.color?.toInt()
                 ?: DEFAULT_ACCOUNT_COLOR
 
+            val existing = loadedAccount
             val account = AccountEntity(
                 id = state.accountId ?: 0L,
                 name = state.name.trim(),
@@ -261,7 +264,8 @@ class AddAccountViewModel(
                 cardExpiry = state.cardExpiry.ifBlank { null },
                 logoResName = finalLogo,
                 logoImage = finalImage,
-                createdAt = now,
+                sortOrder = existing?.sortOrder ?: 0,
+                createdAt = existing?.createdAt ?: now,
                 updatedAt = now
             )
 
