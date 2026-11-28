@@ -28,13 +28,28 @@ class FinTrackApp : Application() {
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {
                     appModule.appLockRepository.onAppForegrounded()
+                    com.example.widget.WidgetStatusHelper.updateAllWidgets(this@FinTrackApp)
                 }
 
                 override fun onStop(owner: LifecycleOwner) {
                     appModule.appLockRepository.onAppBackgrounded()
+                    if (appModule.appLockRepository.lockEnabled.value) {
+                        com.example.widget.WidgetStatusHelper.updateAllWidgets(this@FinTrackApp)
+                    }
                 }
             }
         )
+
+        // Keep home-screen widgets synchronized whenever App Lock enablement or lock state changes
+        CoroutineScope(Dispatchers.Default).launch {
+            kotlinx.coroutines.flow.combine(
+                appModule.appLockRepository.lockEnabled,
+                appModule.appLockRepository.locked
+            ) { enabled, locked -> enabled to locked }
+                .collect {
+                    com.example.widget.WidgetStatusHelper.updateAllWidgets(this@FinTrackApp)
+                }
+        }
 
         // Seed default categories and account on first launch if database is empty
         CoroutineScope(Dispatchers.IO).launch {

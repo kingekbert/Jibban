@@ -131,6 +131,31 @@ class AppLockRepository(
         return _lockEnabled.value || _secureScreenEnabled.value || _locked.value
     }
 
+    /**
+     * Evaluates whether the app is currently locked, including while backgrounded
+     * (e.g. when the home-screen widget renders or receives an action) after the
+     * configured lock grace period has elapsed.
+     */
+    fun isEffectivelyLocked(nowMs: Long = clock()): Boolean {
+        if (!_lockEnabled.value) {
+            return false
+        }
+        if (_locked.value) {
+            return true
+        }
+        val lastBg = _lastBackgroundAt.value
+        if (lastBg <= 0L) {
+            return false
+        }
+        val elapsed = nowMs - lastBg
+        val graceMs = _lockGraceMs.value.coerceAtLeast(0L)
+        if (elapsed < 0L || elapsed >= graceMs) {
+            _locked.value = true
+            return true
+        }
+        return false
+    }
+
     private fun clearLastBackgroundAt() {
         store.lastBackgroundAt = 0L
         _lastBackgroundAt.value = 0L

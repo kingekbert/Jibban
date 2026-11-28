@@ -34,6 +34,11 @@ class WidgetScanViewsFactory(private val context: Context) : RemoteViewsService.
     }
 
     override fun onDataSetChanged() {
+        if (WidgetQuickRegister.isAppLocked(context)) {
+            items = emptyList()
+            categories = emptyList()
+            return
+        }
         items = WidgetDataStore.getItems(context)
         try {
             val app = context.applicationContext as? FinTrackApp
@@ -110,19 +115,15 @@ class WidgetScanViewsFactory(private val context: Context) : RemoteViewsService.
         views.setTextViewText(R.id.tv_item_note, noteText)
         views.setTextColor(R.id.tv_item_note, noteColor)
 
-        // Helper function to create intent for clicking a category button
+        // Helper function to create intent for clicking a category button (minimal trusted identifier only)
         fun createRegisterIntent(cat: CategoryEntity): Intent {
             return Intent().apply {
-                putExtra("widget_action", "REGISTER_CATEGORY")
-                putExtra("extra_sms_hash", item.smsHash)
-                putExtra("extra_amount", parsed.amount ?: 0L)
-                putExtra("extra_type", (parsed.transactionType ?: TransactionType.EXPENSE).name)
-                putExtra("extra_date", parsed.date ?: item.date)
-                putExtra("extra_bank_name", parsed.bankName ?: "")
-                putExtra("extra_account_ident", parsed.accountIdentifier ?: "")
-                putExtra("extra_note", noteText)
-                putExtra("extra_category_id", cat.id)
-                putExtra("extra_category_name", cat.name)
+                putExtra(
+                    WidgetActionReceiver.EXTRA_WIDGET_ACTION,
+                    WidgetActionReceiver.WIDGET_ACTION_REGISTER_CATEGORY
+                )
+                putExtra(WidgetActionReceiver.EXTRA_SMS_HASH, item.smsHash)
+                putExtra(WidgetActionReceiver.EXTRA_CATEGORY_ID, cat.id)
             }
         }
 
@@ -164,14 +165,11 @@ class WidgetScanViewsFactory(private val context: Context) : RemoteViewsService.
         views.setTextColor(R.id.btn_fav_more, moreBtnTextColor)
 
         val moreIntent = Intent().apply {
-            putExtra("widget_action", "PICK_CATEGORY")
-            putExtra("extra_sms_hash", item.smsHash)
-            putExtra("extra_amount", parsed.amount ?: 0L)
-            putExtra("extra_type", (parsed.transactionType ?: TransactionType.EXPENSE).name)
-            putExtra("extra_date", parsed.date ?: item.date)
-            putExtra("extra_bank_name", parsed.bankName ?: "")
-            putExtra("extra_account_ident", parsed.accountIdentifier ?: "")
-            putExtra("extra_note", noteText)
+            putExtra(
+                WidgetActionReceiver.EXTRA_WIDGET_ACTION,
+                WidgetActionReceiver.WIDGET_ACTION_PICK_CATEGORY
+            )
+            putExtra(WidgetActionReceiver.EXTRA_SMS_HASH, item.smsHash)
         }
         views.setOnClickFillInIntent(R.id.btn_fav_more, moreIntent)
         views.setOnClickFillInIntent(R.id.widget_item_container, moreIntent)

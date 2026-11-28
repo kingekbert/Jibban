@@ -36,6 +36,13 @@ object WidgetBackgroundScanner {
     }
 
     suspend fun performBackgroundScan(context: Context) = withContext(Dispatchers.IO) {
+        if (WidgetQuickRegister.isAppLocked(context)) {
+            WidgetStatusHelper.updateAllWidgets(context)
+            Handler(Looper.getMainLooper()).post {
+                WidgetQuickRegister.openAppForUnlock(context)
+            }
+            return@withContext
+        }
         if (!isScanning.compareAndSet(false, true)) {
             return@withContext
         }

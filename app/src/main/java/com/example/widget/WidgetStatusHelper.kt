@@ -51,12 +51,12 @@ object WidgetStatusHelper {
 
     private fun buildScanPendingIntent(context: Context, isBusy: Boolean): PendingIntent {
         val action = if (isBusy) {
-            SmsScanWidgetProvider.ACTION_SCAN_BUSY_NOOP
+            WidgetActionReceiver.ACTION_SCAN_BUSY_NOOP
         } else {
-            SmsScanWidgetProvider.ACTION_TRIGGER_SCAN
+            WidgetActionReceiver.ACTION_TRIGGER_SCAN
         }
         val requestCode = if (isBusy) 201 else 200
-        val scanIntent = Intent(context, SmsScanWidgetProvider::class.java).apply {
+        val scanIntent = Intent(context, WidgetActionReceiver::class.java).apply {
             this.action = action
         }
         return PendingIntent.getBroadcast(
@@ -216,6 +216,10 @@ object WidgetStatusHelper {
     }
 
     fun setTemporaryStatus(context: Context, status: String) {
+        if (WidgetQuickRegister.isAppLocked(context)) {
+            updateAllWidgets(context)
+            return
+        }
         try {
             val appWidgetManager = AppWidgetManager.getInstance(context)
             val componentName = ComponentName(context, SmsScanWidgetProvider::class.java)
@@ -232,6 +236,7 @@ object WidgetStatusHelper {
                     views.setOnClickPendingIntent(R.id.widget_btn_scan, busyPendingIntent)
                     views.setViewVisibility(R.id.widget_card_flipper, View.GONE)
                     views.setViewVisibility(R.id.widget_empty_view, View.VISIBLE)
+                    views.setImageViewResource(R.id.iv_widget_empty_icon, R.drawable.ic_widget_check)
                     views.setTextViewText(R.id.widget_tv_empty_title, "در حال بررسی پیامک‌های بانکی...")
                     views.setTextColor(R.id.widget_tv_empty_title, titleColor)
                     views.setTextViewText(R.id.widget_tv_empty_sub, "لطفاً چند لحظه صبر کنید")
@@ -274,22 +279,10 @@ object WidgetStatusHelper {
     }
 
     fun updateWidgets(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        val lastTime = getLastScanTimestamp(context)
-        val items = WidgetDataStore.getItems(context)
-        val newCount = items.size
-        updateNewSmsCount(context, newCount)
-        val statusText = formatWidgetStatusText(lastTime, newCount)
         val isDark = isDarkThemeActive(context)
-
         val app = context.applicationContext as? FinTrackApp
         val appModule = app?.appModule ?: com.example.di.AppModule(context.applicationContext)
-        val allCategories = runBlocking {
-            try {
-                appModule.categoryRepository.allCategories.firstOrNull() ?: emptyList()
-            } catch (e: Exception) {
-                emptyList()
-            }
-        }
+        val isAppLocked = appModule.appLockRepository.isEffectivelyLocked()
 
         // Cohesive JeebBan palette tokens matching Color.kt
         val titleColor = if (isDark) 0xFF6DD59B.toInt() else 0xFF145A32.toInt()
@@ -302,6 +295,65 @@ object WidgetStatusHelper {
         val catBtnTextColor = if (isDark) 0xFF6DD59B.toInt() else 0xFF145A32.toInt()
         val moreBtnBg = if (isDark) R.drawable.widget_cat_more_btn_bg_dark else R.drawable.widget_cat_more_btn_bg_light
         val moreBtnTextColor = if (isDark) 0xFFD5DDD7.toInt() else 0xFF3D4540.toInt()
+
+        val appIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val appPendingIntent = PendingIntent.getActivity(
+            context,
+            100,
+            appIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        // When App Lock is active and locked, hide all sensitive financial details and require unlock
+        if (isAppLocked) {
+            for (appWidgetId in appWidgetIds) {
+                val views = RemoteViews(context.packageName, R.layout.widget_sms_scan)
+                views.setInt(R.id.widget_container, "setBackgroundResource", containerBgRes)
+                views.setOnClickPendingIntent(R.id.widget_header, appPendingIntent)
+
+                views.setInt(R.id.widget_btn_scan, "setBackgroundResource", R.drawable.widget_btn_scan_bg)
+                views.setTextViewText(R.id.widget_tv_scan_label, "ورود")
+                views.setOnClickPendingIntent(R.id.widget_btn_scan, appPendingIntent)
+
+                views.setTextViewText(R.id.widget_tv_title, context.getString(R.string.app_name))
+                views.setTextColor(R.id.widget_tv_title, titleColor)
+                views.setTextViewText(R.id.widget_tv_status, "محافظت‌شده با قفل برنامه")
+                views.setTextColor(R.id.widget_tv_status, subtitleColor)
+
+                views.setViewVisibility(R.id.widget_card_flipper, View.GONE)
+                views.setViewVisibility(R.id.widget_empty_view, View.VISIBLE)
+                views.setInt(R.id.widget_empty_view, "setBackgroundResource", itemBgRes)
+                views.setImageViewResource(R.id.iv_widget_empty_icon, R.drawable.ic_widget_lock)
+                views.setInt(R.id.iv_widget_empty_icon, "setColorFilter", titleColor)
+                views.setTextViewText(R.id.widget_tv_empty_title, "برنامه قفل است")
+                views.setTextColor(R.id.widget_tv_empty_title, titleColor)
+                views.setTextViewText(
+                    R.id.widget_tv_empty_sub,
+                    "برای مشاهده و ثبت پیامک‌های بانکی، قفل برنامه را باز کنید"
+                )
+                views.setTextColor(R.id.widget_tv_empty_sub, subtitleColor)
+                views.setOnClickPendingIntent(R.id.widget_empty_view, appPendingIntent)
+
+                appWidgetManager.updateAppWidget(appWidgetId, views)
+            }
+            return
+        }
+
+        val lastTime = getLastScanTimestamp(context)
+        val items = WidgetDataStore.getItems(context)
+        val newCount = items.size
+        updateNewSmsCount(context, newCount)
+        val statusText = formatWidgetStatusText(lastTime, newCount)
+
+        val allCategories = runBlocking {
+            try {
+                appModule.categoryRepository.allCategories.firstOrNull() ?: emptyList()
+            } catch (e: Exception) {
+                emptyList()
+            }
+        }
 
         val catButtonIds = listOf(
             R.id.btn_cat_1, R.id.btn_cat_2, R.id.btn_cat_3, R.id.btn_cat_4, R.id.btn_cat_5
@@ -319,18 +371,9 @@ object WidgetStatusHelper {
             views.setInt(R.id.widget_container, "setBackgroundResource", containerBgRes)
 
             // 1. Header click opens MainActivity
-            val appIntent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            val appPendingIntent = PendingIntent.getActivity(
-                context,
-                100,
-                appIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
             views.setOnClickPendingIntent(R.id.widget_header, appPendingIntent)
 
-            // 2. Compact Scan Pill: 100% Background Scan via Broadcast (disabled while scanning)
+            // 2. Compact Scan Pill: 100% Background Scan via non-exported WidgetActionReceiver
             val isScanningNow = isScanInProgress(context)
             views.setInt(
                 R.id.widget_btn_scan,
@@ -394,8 +437,8 @@ object WidgetStatusHelper {
                     views.setInt(R.id.btn_widget_prev_tx, "setColorFilter", titleColor)
                     views.setInt(R.id.btn_widget_next_tx, "setColorFilter", titleColor)
 
-                    val prevIntent = Intent(context, SmsScanWidgetProvider::class.java).apply {
-                        action = SmsScanWidgetProvider.ACTION_PREV_TX
+                    val prevIntent = Intent(context, WidgetActionReceiver::class.java).apply {
+                        action = WidgetActionReceiver.ACTION_PREV_TX
                     }
                     val prevPendingIntent = PendingIntent.getBroadcast(
                         context,
@@ -405,8 +448,8 @@ object WidgetStatusHelper {
                     )
                     views.setOnClickPendingIntent(R.id.btn_widget_prev_tx, prevPendingIntent)
 
-                    val nextIntent = Intent(context, SmsScanWidgetProvider::class.java).apply {
-                        action = SmsScanWidgetProvider.ACTION_NEXT_TX
+                    val nextIntent = Intent(context, WidgetActionReceiver::class.java).apply {
+                        action = WidgetActionReceiver.ACTION_NEXT_TX
                     }
                     val nextPendingIntent = PendingIntent.getBroadcast(
                         context,
@@ -446,18 +489,14 @@ object WidgetStatusHelper {
                         views.setInt(btnId, "setBackgroundResource", catBtnBg)
                         views.setTextColor(btnId, catBtnTextColor)
 
-                        val regIntent = Intent(context, SmsScanWidgetProvider::class.java).apply {
-                            action = SmsScanWidgetProvider.ACTION_REGISTER_ITEM
-                            putExtra("widget_action", "REGISTER_CATEGORY")
-                            putExtra("extra_sms_hash", currentItem.smsHash)
-                            putExtra("extra_amount", parsed.amount ?: 0L)
-                            putExtra("extra_type", (parsed.transactionType ?: TransactionType.EXPENSE).name)
-                            putExtra("extra_date", parsed.date ?: currentItem.date)
-                            putExtra("extra_bank_name", parsed.bankName ?: "")
-                            putExtra("extra_account_ident", parsed.accountIdentifier ?: "")
-                            putExtra("extra_note", cleanNote ?: "")
-                            putExtra("extra_category_id", cat.id)
-                            putExtra("extra_category_name", cat.name)
+                        val regIntent = Intent(context, WidgetActionReceiver::class.java).apply {
+                            action = WidgetActionReceiver.ACTION_REGISTER_ITEM
+                            putExtra(
+                                WidgetActionReceiver.EXTRA_WIDGET_ACTION,
+                                WidgetActionReceiver.WIDGET_ACTION_REGISTER_CATEGORY
+                            )
+                            putExtra(WidgetActionReceiver.EXTRA_SMS_HASH, currentItem.smsHash)
+                            putExtra(WidgetActionReceiver.EXTRA_CATEGORY_ID, cat.id)
                         }
                         val regPi = PendingIntent.getBroadcast(
                             context,
@@ -478,14 +517,7 @@ object WidgetStatusHelper {
 
                 val pickerIntent = Intent(context, WidgetCategoryPickerActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    putExtra("widget_action", "PICK_CATEGORY")
-                    putExtra("extra_sms_hash", currentItem.smsHash)
-                    putExtra("extra_amount", parsed.amount ?: 0L)
-                    putExtra("extra_type", (parsed.transactionType ?: TransactionType.EXPENSE).name)
-                    putExtra("extra_date", parsed.date ?: currentItem.date)
-                    putExtra("extra_bank_name", parsed.bankName ?: "")
-                    putExtra("extra_account_ident", parsed.accountIdentifier ?: "")
-                    putExtra("extra_note", cleanNote ?: "")
+                    putExtra(WidgetActionReceiver.EXTRA_SMS_HASH, currentItem.smsHash)
                 }
                 val pickerPi = PendingIntent.getActivity(
                     context,
@@ -499,6 +531,7 @@ object WidgetStatusHelper {
                 views.setViewVisibility(R.id.widget_card_flipper, View.GONE)
                 views.setViewVisibility(R.id.widget_empty_view, View.VISIBLE)
                 views.setInt(R.id.widget_empty_view, "setBackgroundResource", itemBgRes)
+                views.setImageViewResource(R.id.iv_widget_empty_icon, R.drawable.ic_widget_check)
                 views.setInt(R.id.iv_widget_empty_icon, "setColorFilter", emptySuccessColor)
 
                 if (lastTime <= 0L) {

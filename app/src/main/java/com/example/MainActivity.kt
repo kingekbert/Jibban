@@ -103,7 +103,10 @@ class MainActivity : FragmentActivity() {
 
                     if (isLocked) {
                         AppLockScreen(
-                            onUnlock = { appLockRepository.unlock() },
+                            onUnlock = {
+                                appLockRepository.unlock()
+                                com.example.widget.WidgetStatusHelper.updateAllWidgets(this@MainActivity)
+                            },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .zIndex(100f)

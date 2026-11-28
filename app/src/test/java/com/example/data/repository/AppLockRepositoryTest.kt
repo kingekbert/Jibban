@@ -129,4 +129,38 @@ class AppLockRepositoryTest {
         assertTrue(repo.shouldApplySecureFlag())
         assertFalse(repo.locked.value)
     }
+
+    @Test
+    fun `isEffectivelyLocked enforces grace period even while app remains in background`() {
+        var now = 2_000_000L
+        val store = FakeAppLockStore(lockEnabled = true, lockGraceMs = 30_000L)
+        val repo = AppLockRepository(store, clock = { now })
+
+        // Cold start: locked
+        assertTrue(repo.isEffectivelyLocked())
+
+        // After authentication: unlocked
+        repo.unlock()
+        assertFalse(repo.isEffectivelyLocked())
+
+        // Move to background (no onAppForegrounded call yet — simulates Home-screen widget check)
+        repo.onAppBackgrounded()
+
+        // Within grace period: still unlocked
+        now += 15_000L
+        assertFalse(repo.isEffectivelyLocked())
+
+        // After grace period: effectively locked and flips locked state
+        now += 20_000L
+        assertTrue(repo.isEffectivelyLocked())
+        assertTrue(repo.locked.value)
+    }
+
+    @Test
+    fun `isEffectivelyLocked stays false when app lock is disabled`() {
+        val store = FakeAppLockStore(lockEnabled = false, lockGraceMs = 0L)
+        val repo = AppLockRepository(store)
+
+        assertFalse(repo.isEffectivelyLocked())
+    }
 }

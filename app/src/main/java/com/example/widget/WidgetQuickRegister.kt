@@ -6,203 +6,452 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import com.example.FinTrackApp
+import com.example.MainActivity
+import com.example.data.local.entity.AccountEntity
+import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.CategoryType
 import com.example.data.local.entity.TransactionEntity
 import com.example.data.local.entity.TransactionType
 import com.example.data.repository.DuplicateSmsTransactionException
+import com.example.ui.screens.scan_sms.ScannedSmsItem
 import com.example.util.CategoryGuesser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
-object WidgetQuickRegister {
+sealed class WidgetRegisterResult {
+    data class Success(
+        val transactionId: Long,
+        val categoryName: String,
+        val smsHash: String
+    ) : WidgetRegisterResult()
 
-    suspend fun registerFromIntent(context: Context, intent: Intent) = withContext(Dispatchers.IO) {
-        val smsHash = intent.getStringExtra("extra_sms_hash")
-        if (smsHash.isNullOrBlank()) {
-            showErrorToast(context)
-            return@withContext
+    data object Locked : WidgetRegisterResult()
+    data object Duplicate : WidgetRegisterResult()
+    data object NotPending : WidgetRegisterResult()
+    data object InvalidInput : WidgetRegisterResult()
+    data object InvalidCategory : WidgetRegisterResult()
+    data object NoAccountAvailable : WidgetRegisterResult()
+    data object InProgress : WidgetRegisterResult()
+    data class Failed(val reason: String? = null) : WidgetRegisterResult()
+}
+
+interface WidgetRegistrationGateway {
+    fun isAppLocked(): Boolean
+    fun findPendingItem(smsHash: String): ScannedSmsItem?
+    fun removePendingItem(smsHash: String)
+    suspend fun isSmsHashRegistered(smsHash: String): Boolean
+    suspend fun getAllAccounts(): List<AccountEntity>
+    suspend fun getAllCategories(): List<CategoryEntity>
+    fun resolveFallbackCategory(
+        hintText: String,
+        compatibleCategories: List<CategoryEntity>,
+        txType: TransactionType
+    ): CategoryEntity?
+    fun rememberLastUsedCategory(txType: TransactionType, categoryId: Long)
+    suspend fun trySettleMatchingDongShare(transaction: TransactionEntity): Boolean
+    suspend fun insertTransaction(transaction: TransactionEntity): Result<Long>
+    suspend fun recordBalanceSnapshot(accountId: Long, smsDate: Long, balance: Long, smsHash: String)
+}
+
+/**
+ * Pure, framework-independent registration engine enforcing:
+ * 1. App Lock enforcement before any DB access or mutation
+ * 2. Authoritative pending-SMS lookup (never trusting Intent extras for amount/type/date/note/bank)
+ * 3. Strict validation of amount, type, date, account existence, and category compatibility
+ * 4. Per-hash concurrency guard + atomic DB duplicate protection
+ */
+class WidgetQuickRegisterEngine(
+    private val gateway: WidgetRegistrationGateway,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val inFlightHashes: MutableSet<String> = ConcurrentHashMap.newKeySet()
+) {
+    companion object {
+        private const val MAX_FUTURE_SKEW_MS = 24L * 60L * 60L * 1000L
+        private const val MIN_VALID_TIMESTAMP_MS = 946_684_800_000L // 2000-01-01T00:00:00Z
+    }
+
+    suspend fun register(
+        smsHash: String?,
+        requestedCategoryId: Long? = null
+    ): WidgetRegisterResult {
+        // 1. Enforce App Lock before touching pending data or DB
+        if (gateway.isAppLocked()) {
+            return WidgetRegisterResult.Locked
         }
 
-        val amount = intent.getLongExtra("extra_amount", 0L)
-        val typeStr = intent.getStringExtra("extra_type") ?: TransactionType.EXPENSE.name
-        val txType = try { TransactionType.valueOf(typeStr) } catch (e: Exception) { TransactionType.EXPENSE }
-        val date = intent.getLongExtra("extra_date", System.currentTimeMillis())
-        val bankName = intent.getStringExtra("extra_bank_name") ?: ""
-        val accountIdent = intent.getStringExtra("extra_account_ident") ?: ""
-        val rawNote = intent.getStringExtra("extra_note")?.trim().orEmpty()
-        val note = if (rawNote == "برداشت" || rawNote == "واریز") "" else rawNote
+        val normalizedHash = smsHash?.trim().orEmpty()
+        if (normalizedHash.isBlank()) {
+            return WidgetRegisterResult.InvalidInput
+        }
+
+        // 2. Prevent concurrent double-tap race conditions for the same SMS hash
+        if (!inFlightHashes.add(normalizedHash)) {
+            return WidgetRegisterResult.InProgress
+        }
 
         try {
-            val app = context.applicationContext as? FinTrackApp
-            val appModule = app?.appModule ?: com.example.di.AppModule(context.applicationContext)
-
-            // 0. Guard against duplicate registration across app/widget paths
-            if (appModule.transactionRepository.isSmsHashRegistered(smsHash)) {
-                removeDuplicateAndNotify(context, smsHash)
-                return@withContext
+            // 3. Re-check App Lock inside critical section
+            if (gateway.isAppLocked()) {
+                return WidgetRegisterResult.Locked
             }
 
-            // 1. Resolve Account
-            val allAccounts = appModule.accountRepository.getAllAccountsList()
-            var matchedAccount = allAccounts.find { acc ->
-                (accountIdent.isNotBlank() && (
-                    (acc.cardNumber != null && acc.cardNumber.contains(accountIdent)) ||
+            // 4. Verify the SMS exists in the app's own pending SMS store (authoritative source)
+            val pendingItem = gateway.findPendingItem(normalizedHash)
+            if (pendingItem == null || pendingItem.isRegistered) {
+                return if (gateway.isSmsHashRegistered(normalizedHash)) {
+                    gateway.removePendingItem(normalizedHash)
+                    WidgetRegisterResult.Duplicate
+                } else {
+                    WidgetRegisterResult.NotPending
+                }
+            }
+
+            // 5. Guard against duplicate registration across app/widget paths
+            if (gateway.isSmsHashRegistered(normalizedHash)) {
+                gateway.removePendingItem(normalizedHash)
+                return WidgetRegisterResult.Duplicate
+            }
+
+            // 6. Extract & validate authoritative fields strictly from pendingItem (never from Intent)
+            val parsed = pendingItem.parsedSms
+            val amount = parsed.amount ?: 0L
+            if (amount <= 0L) {
+                return WidgetRegisterResult.InvalidInput
+            }
+
+            val txType = parsed.transactionType
+            if (txType != TransactionType.EXPENSE && txType != TransactionType.INCOME) {
+                return WidgetRegisterResult.InvalidInput
+            }
+
+            val resolvedDate = parsed.date ?: pendingItem.date
+            val nowMs = clock()
+            if (resolvedDate < MIN_VALID_TIMESTAMP_MS || resolvedDate > nowMs + MAX_FUTURE_SKEW_MS) {
+                return WidgetRegisterResult.InvalidInput
+            }
+
+            val bankName = parsed.bankName?.trim().orEmpty()
+            val accountIdent = parsed.accountIdentifier?.trim().orEmpty()
+            val rawNote = parsed.rawDescription?.trim().orEmpty()
+            val note = if (rawNote == "برداشت" || rawNote == "واریز") "" else rawNote
+
+            // 7. Resolve & validate an existing Account in the database
+            val allAccounts = gateway.getAllAccounts()
+            if (allAccounts.isEmpty()) {
+                return WidgetRegisterResult.NoAccountAvailable
+            }
+
+            val matchedAccount = resolveAccount(
+                allAccounts = allAccounts,
+                preferredAccountId = pendingItem.matchedAccountId,
+                accountIdent = accountIdent,
+                bankName = bankName
+            ) ?: return WidgetRegisterResult.NoAccountAvailable
+
+            // 8. Resolve & strictly validate Category compatibility with txType
+            val allCategories = gateway.getAllCategories()
+            val compatibleCategories = allCategories.filter { cat ->
+                when (txType) {
+                    TransactionType.EXPENSE -> cat.type == CategoryType.EXPENSE || cat.type == CategoryType.BOTH
+                    TransactionType.INCOME -> cat.type == CategoryType.INCOME || cat.type == CategoryType.BOTH
+                    TransactionType.TRANSFER -> false
+                }
+            }
+
+            val selectedCategory = if (requestedCategoryId != null) {
+                if (requestedCategoryId <= 0L) {
+                    return WidgetRegisterResult.InvalidCategory
+                }
+                compatibleCategories.find { it.id == requestedCategoryId }
+                    ?: return WidgetRegisterResult.InvalidCategory
+            } else {
+                val hintText = "$note $bankName $accountIdent"
+                gateway.resolveFallbackCategory(hintText, compatibleCategories, txType)?.takeIf { resolved ->
+                    compatibleCategories.any { it.id == resolved.id }
+                }
+            }
+
+            val categoryId = selectedCategory?.id
+            if (categoryId != null) {
+                gateway.rememberLastUsedCategory(txType, categoryId)
+            }
+
+            // 9. Build authoritative TransactionEntity
+            val transaction = TransactionEntity(
+                type = txType,
+                amount = amount,
+                accountId = matchedAccount.id,
+                categoryId = categoryId,
+                date = resolvedDate,
+                note = note.ifBlank { null },
+                smsHash = normalizedHash
+            )
+
+            // 10. Persist atomically (preserving Dong settlement + atomic Room duplicate protection)
+            var savedTransactionId: Long? = null
+            if (txType == TransactionType.INCOME) {
+                val settled = try {
+                    gateway.trySettleMatchingDongShare(transaction)
+                } catch (_: DuplicateSmsTransactionException) {
+                    gateway.removePendingItem(normalizedHash)
+                    return WidgetRegisterResult.Duplicate
+                }
+                if (settled) {
+                    savedTransactionId = 1L
+                }
+            }
+
+            if (savedTransactionId == null) {
+                val insertResult = try {
+                    gateway.insertTransaction(transaction)
+                } catch (_: DuplicateSmsTransactionException) {
+                    gateway.removePendingItem(normalizedHash)
+                    return WidgetRegisterResult.Duplicate
+                }
+                if (insertResult.exceptionOrNull() is DuplicateSmsTransactionException) {
+                    gateway.removePendingItem(normalizedHash)
+                    return WidgetRegisterResult.Duplicate
+                }
+                if (insertResult.isFailure) {
+                    return WidgetRegisterResult.Failed(insertResult.exceptionOrNull()?.message)
+                }
+                savedTransactionId = insertResult.getOrNull() ?: 0L
+            }
+
+            // 11. Record authoritative balance snapshot if available
+            val extractedBalance = parsed.balance
+            if (extractedBalance != null && extractedBalance > 0L) {
+                try {
+                    gateway.recordBalanceSnapshot(
+                        accountId = matchedAccount.id,
+                        smsDate = resolvedDate,
+                        balance = extractedBalance,
+                        smsHash = normalizedHash
+                    )
+                } catch (_: Exception) {
+                    // Snapshot failure must not fail an already persisted transaction
+                }
+            }
+
+            // 12. Remove registered item from pending store
+            gateway.removePendingItem(normalizedHash)
+
+            return WidgetRegisterResult.Success(
+                transactionId = savedTransactionId,
+                categoryName = selectedCategory?.name ?: "بدون دسته‌بندی",
+                smsHash = normalizedHash
+            )
+        } catch (_: DuplicateSmsTransactionException) {
+            gateway.removePendingItem(normalizedHash)
+            return WidgetRegisterResult.Duplicate
+        } catch (e: Exception) {
+            return WidgetRegisterResult.Failed(e.message)
+        } finally {
+            inFlightHashes.remove(normalizedHash)
+        }
+    }
+
+    private fun resolveAccount(
+        allAccounts: List<AccountEntity>,
+        preferredAccountId: Long?,
+        accountIdent: String,
+        bankName: String
+    ): AccountEntity? {
+        if (preferredAccountId != null) {
+            allAccounts.find { it.id == preferredAccountId }?.let { return it }
+        }
+        if (accountIdent.isNotBlank()) {
+            allAccounts.find { acc ->
+                (acc.cardNumber != null && acc.cardNumber.contains(accountIdent)) ||
                     (acc.shabaNumber != null && acc.shabaNumber.contains(accountIdent)) ||
                     acc.name.contains(accountIdent)
-                ))
-            }
-            if (matchedAccount == null && bankName.isNotBlank()) {
-                matchedAccount = allAccounts.find { acc ->
-                    acc.name.contains(bankName, ignoreCase = true) ||
+            }?.let { return it }
+        }
+        if (bankName.isNotBlank()) {
+            allAccounts.find { acc ->
+                acc.name.contains(bankName, ignoreCase = true) ||
+                    bankName.contains(acc.name, ignoreCase = true) ||
                     (bankName.contains("ملی") && acc.name.contains("ملی")) ||
                     (bankName.contains("رسالت") && acc.name.contains("رسالت")) ||
                     (bankName.contains("تجارت") && acc.name.contains("تجارت")) ||
                     (bankName.contains("ملت") && acc.name.contains("ملت")) ||
                     (bankName.contains("سپه") && acc.name.contains("سپه")) ||
                     (bankName.contains("صادرات") && acc.name.contains("صادرات"))
-                }
-            }
-            val accountId = matchedAccount?.id ?: allAccounts.firstOrNull()?.id
+            }?.let { return it }
+        }
+        return allAccounts.firstOrNull()
+    }
+}
 
-            // 2. Resolve Category
-            val allCategories = appModule.categoryRepository.allCategories.firstOrNull() ?: emptyList()
-            val filteredCats = allCategories.filter {
-                when (txType) {
-                    TransactionType.EXPENSE -> it.type == CategoryType.EXPENSE || it.type == CategoryType.BOTH
-                    TransactionType.INCOME -> it.type == CategoryType.INCOME || it.type == CategoryType.BOTH
-                    else -> true
-                }
-            }
+object WidgetQuickRegister {
+    private val inFlightHashes: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-            val explicitCatId = intent.getLongExtra("extra_category_id", -1L)
-            val explicitCategory = if (explicitCatId > 0) filteredCats.find { it.id == explicitCatId } else null
-
-            val fullText = "$note $bankName $accountIdent"
-            val selectedCategory = explicitCategory ?: CategoryGuesser.resolveCategory(fullText, filteredCats, context, txType)
-            val categoryId = selectedCategory?.id
-
-            // Save last used category for future predictions (gradual learning)
-            if (categoryId != null) {
-                CategoryGuesser.saveLastUsedCategory(context, txType, categoryId)
-            }
-
-            // 3. Build TransactionEntity
-            val transaction = TransactionEntity(
-                type = txType,
-                amount = amount,
-                accountId = accountId,
-                categoryId = categoryId,
-                date = date,
-                note = note.ifBlank { null },
-                smsHash = smsHash
-            )
-
-            // 4. Check for open Dong settlement if this is an Income SMS
-            var isSavedSuccess = false
-            var isDuplicate = false
-            if (txType == TransactionType.INCOME) {
-                val matchingShares = try {
-                    appModule.groupExpenseRepository.findMatchingOpenShares(amount)
-                } catch (e: Exception) {
-                    emptyList()
-                }
-                val bestMatch = matchingShares.firstOrNull()
-                if (bestMatch != null) {
-                    try {
-                        appModule.groupExpenseRepository.settleShareWithIncomeTransaction(
-                            shareId = bestMatch.share.id,
-                            incomeTransaction = transaction
-                        )
-                        isSavedSuccess = true
-                    } catch (e: DuplicateSmsTransactionException) {
-                        isDuplicate = true
-                    } catch (e: Exception) {
-                        e.printStackTrace()
-                    }
-                }
-            }
-
-            if (isDuplicate) {
-                removeDuplicateAndNotify(context, smsHash)
-                return@withContext
-            }
-
-            if (!isSavedSuccess) {
-                val result = appModule.addTransactionUseCase(transaction)
-                if (result.exceptionOrNull() is DuplicateSmsTransactionException) {
-                    removeDuplicateAndNotify(context, smsHash)
-                    return@withContext
-                }
-                isSavedSuccess = result.isSuccess
-            }
-
-            if (isSavedSuccess) {
-                val currentItem = WidgetDataStore.getItems(context).find { it.smsHash == smsHash }
-                val extractedBalance = currentItem?.parsedSms?.balance
-                if (accountId != null && extractedBalance != null && extractedBalance > 0L) {
-                    try {
-                        appModule.reconciliationRepository.recordSnapshot(
-                            accountId = accountId,
-                            smsDate = date,
-                            balance = extractedBalance,
-                            smsHash = smsHash
-                        )
-                    } catch (e: Exception) {
-                        e.printStackTrace()
-                    }
-                }
-                val remaining = WidgetDataStore.removeItem(context, smsHash)
-                val curIdx = WidgetStatusHelper.getCurrentTransactionIndex(context)
-                if (curIdx >= remaining.size) {
-                    WidgetStatusHelper.setCurrentTransactionIndex(context, maxOf(0, remaining.size - 1))
-                }
-                WidgetStatusHelper.updateNewSmsCount(context, remaining.size)
-                WidgetStatusHelper.updateAllWidgets(context)
-
-                val categoryName = selectedCategory?.name ?: intent.getStringExtra("extra_category_name") ?: "بدون دسته‌بندی"
-                Handler(Looper.getMainLooper()).post {
-                    Toast.makeText(
-                        context,
-                        "ثبت شد — $categoryName",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            } else {
-                showErrorToast(context)
-            }
-        } catch (e: DuplicateSmsTransactionException) {
-            removeDuplicateAndNotify(context, smsHash)
-        } catch (e: Exception) {
-            e.printStackTrace()
-            showErrorToast(context)
+    fun isAppLocked(context: Context): Boolean {
+        return try {
+            val app = context.applicationContext as? FinTrackApp
+            val appModule = app?.appModule ?: com.example.di.AppModule(context.applicationContext)
+            appModule.appLockRepository.isEffectivelyLocked()
+        } catch (_: Exception) {
+            // Fail-closed if lock repository state cannot be evaluated safely
+            true
         }
     }
 
-    private fun removeDuplicateAndNotify(context: Context, smsHash: String) {
-        val remaining = WidgetDataStore.removeItem(context, smsHash)
-        val curIdx = WidgetStatusHelper.getCurrentTransactionIndex(context)
-        if (curIdx >= remaining.size) {
-            WidgetStatusHelper.setCurrentTransactionIndex(context, maxOf(0, remaining.size - 1))
+    fun openAppForUnlock(context: Context) {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
-        WidgetStatusHelper.updateNewSmsCount(context, remaining.size)
-        WidgetStatusHelper.updateAllWidgets(context)
+        context.startActivity(intent)
+    }
+
+    /**
+     * Registers a pending SMS referenced by an internal widget Intent.
+     * Only [WidgetActionReceiver.EXTRA_SMS_HASH] and optional [WidgetActionReceiver.EXTRA_CATEGORY_ID]
+     * are read from the Intent; all financial details are loaded strictly from [WidgetDataStore].
+     */
+    suspend fun registerFromIntent(context: Context, intent: Intent): WidgetRegisterResult {
+        val smsHash = intent.getStringExtra(WidgetActionReceiver.EXTRA_SMS_HASH)
+        val requestedCategoryId = if (intent.hasExtra(WidgetActionReceiver.EXTRA_CATEGORY_ID)) {
+            intent.getLongExtra(WidgetActionReceiver.EXTRA_CATEGORY_ID, -1L)
+        } else {
+            null
+        }
+        return registerPendingSms(
+            context = context,
+            smsHash = smsHash,
+            requestedCategoryId = requestedCategoryId
+        )
+    }
+
+    suspend fun registerPendingSms(
+        context: Context,
+        smsHash: String?,
+        requestedCategoryId: Long? = null
+    ): WidgetRegisterResult = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val app = appContext as? FinTrackApp
+        val appModule = app?.appModule ?: com.example.di.AppModule(appContext)
+
+        val gateway = object : WidgetRegistrationGateway {
+            override fun isAppLocked(): Boolean = appModule.appLockRepository.isEffectivelyLocked()
+
+            override fun findPendingItem(smsHash: String): ScannedSmsItem? =
+                WidgetDataStore.getItems(appContext).find { it.smsHash == smsHash && !it.isRegistered }
+
+            override fun removePendingItem(smsHash: String) {
+                val remaining = WidgetDataStore.removeItem(appContext, smsHash)
+                val curIdx = WidgetStatusHelper.getCurrentTransactionIndex(appContext)
+                if (curIdx >= remaining.size) {
+                    WidgetStatusHelper.setCurrentTransactionIndex(appContext, maxOf(0, remaining.size - 1))
+                }
+                WidgetStatusHelper.updateNewSmsCount(appContext, remaining.size)
+                WidgetStatusHelper.updateAllWidgets(appContext)
+            }
+
+            override suspend fun isSmsHashRegistered(smsHash: String): Boolean =
+                appModule.transactionRepository.isSmsHashRegistered(smsHash)
+
+            override suspend fun getAllAccounts(): List<AccountEntity> =
+                appModule.accountRepository.getAllAccountsList()
+
+            override suspend fun getAllCategories(): List<CategoryEntity> =
+                appModule.categoryRepository.allCategories.firstOrNull() ?: emptyList()
+
+            override fun resolveFallbackCategory(
+                hintText: String,
+                compatibleCategories: List<CategoryEntity>,
+                txType: TransactionType
+            ): CategoryEntity? =
+                CategoryGuesser.resolveCategory(hintText, compatibleCategories, appContext, txType)
+
+            override fun rememberLastUsedCategory(txType: TransactionType, categoryId: Long) {
+                CategoryGuesser.saveLastUsedCategory(appContext, txType, categoryId)
+            }
+
+            override suspend fun trySettleMatchingDongShare(transaction: TransactionEntity): Boolean {
+                val matchingShares = try {
+                    appModule.groupExpenseRepository.findMatchingOpenShares(transaction.amount)
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                val bestMatch = matchingShares.firstOrNull() ?: return false
+                return try {
+                    appModule.groupExpenseRepository.settleShareWithIncomeTransaction(
+                        shareId = bestMatch.share.id,
+                        incomeTransaction = transaction
+                    )
+                    true
+                } catch (e: DuplicateSmsTransactionException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+            }
+
+            override suspend fun insertTransaction(transaction: TransactionEntity): Result<Long> =
+                appModule.addTransactionUseCase(transaction)
+
+            override suspend fun recordBalanceSnapshot(
+                accountId: Long,
+                smsDate: Long,
+                balance: Long,
+                smsHash: String
+            ) {
+                appModule.reconciliationRepository.recordSnapshot(
+                    accountId = accountId,
+                    smsDate = smsDate,
+                    balance = balance,
+                    smsHash = smsHash
+                )
+            }
+        }
+
+        val engine = WidgetQuickRegisterEngine(
+            gateway = gateway,
+            inFlightHashes = inFlightHashes
+        )
+        val result = engine.register(
+            smsHash = smsHash,
+            requestedCategoryId = requestedCategoryId
+        )
+
+        when (result) {
+            is WidgetRegisterResult.Success -> {
+                showToast(appContext, "ثبت شد — ${result.categoryName}")
+            }
+            WidgetRegisterResult.Duplicate -> {
+                showToast(appContext, "این پیامک قبلاً ثبت شده است")
+            }
+            WidgetRegisterResult.Locked -> {
+                WidgetStatusHelper.updateAllWidgets(appContext)
+                Handler(Looper.getMainLooper()).post {
+                    openAppForUnlock(appContext)
+                }
+            }
+            WidgetRegisterResult.InProgress -> {
+                // Ignore rapid duplicate clicks silently
+            }
+            WidgetRegisterResult.NotPending,
+            WidgetRegisterResult.InvalidInput,
+            WidgetRegisterResult.InvalidCategory,
+            WidgetRegisterResult.NoAccountAvailable,
+            is WidgetRegisterResult.Failed -> {
+                showErrorToast(appContext)
+            }
+        }
+
+        result
+    }
+
+    private fun showToast(context: Context, message: String) {
         Handler(Looper.getMainLooper()).post {
-            Toast.makeText(
-                context,
-                "این پیامک قبلاً ثبت شده است",
-                Toast.LENGTH_SHORT
-            ).show()
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun showErrorToast(context: Context) {
-        Handler(Looper.getMainLooper()).post {
-            Toast.makeText(
-                context,
-                "خطا در ثبت — اپ را باز کنید",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
+        showToast(context, "خطا در ثبت — اپ را باز کنید")
     }
 }

@@ -2,7 +2,6 @@ package com.example.widget
 
 import android.content.Intent
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -58,14 +57,12 @@ import com.example.FinTrackApp
 import com.example.MainActivity
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.CategoryType
-import com.example.data.local.entity.TransactionEntity
 import com.example.data.local.entity.TransactionType
 import com.example.ui.theme.ExpenseColor
 import com.example.ui.theme.FinTrackTheme
 import com.example.ui.theme.IncomeColor
 import com.example.util.AmountFormatter
 import com.example.util.CategoryGuesser
-import com.example.util.toPersianDigits
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 
@@ -74,21 +71,42 @@ class WidgetCategoryPickerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val smsHash = intent.getStringExtra("extra_sms_hash") ?: run {
+        val app = application as FinTrackApp
+        val appModule = app.appModule
+
+        // Enforce App Lock: never expose pending SMS details or register while locked
+        if (appModule.appLockRepository.isEffectivelyLocked()) {
+            WidgetStatusHelper.updateAllWidgets(this)
+            WidgetQuickRegister.openAppForUnlock(this)
             finish()
             return
         }
-        val amount = intent.getLongExtra("extra_amount", 0L)
-        val typeStr = intent.getStringExtra("extra_type") ?: TransactionType.EXPENSE.name
-        val txType = try { TransactionType.valueOf(typeStr) } catch (e: Exception) { TransactionType.EXPENSE }
-        val date = intent.getLongExtra("extra_date", System.currentTimeMillis())
-        val bankName = intent.getStringExtra("extra_bank_name") ?: ""
-        val accountIdent = intent.getStringExtra("extra_account_ident") ?: ""
-        val rawNote = intent.getStringExtra("extra_note")?.trim().orEmpty()
-        val note = if (rawNote == "برداشت" || rawNote == "واریز") "" else rawNote
 
-        val app = application as FinTrackApp
-        val appModule = app.appModule
+        // Only read smsHash from Intent; load authoritative financial fields from WidgetDataStore
+        val smsHash = intent.getStringExtra(WidgetActionReceiver.EXTRA_SMS_HASH)?.trim().orEmpty()
+        if (smsHash.isBlank()) {
+            finish()
+            return
+        }
+
+        val pendingItem = WidgetDataStore.getItems(this)
+            .find { it.smsHash == smsHash && !it.isRegistered }
+            ?: run {
+                finish()
+                return
+            }
+
+        val parsed = pendingItem.parsedSms
+        val amount = parsed.amount ?: 0L
+        val txType = parsed.transactionType
+        if (amount <= 0L || (txType != TransactionType.EXPENSE && txType != TransactionType.INCOME)) {
+            finish()
+            return
+        }
+        val bankName = parsed.bankName?.trim().orEmpty()
+        val accountIdent = parsed.accountIdentifier?.trim().orEmpty()
+        val rawNote = parsed.rawDescription?.trim().orEmpty()
+        val note = if (rawNote == "برداشت" || rawNote == "واریز") "" else rawNote
 
         setContent {
             val themeMode = appModule.settingsRepository.themeMode
@@ -97,6 +115,8 @@ class WidgetCategoryPickerActivity : ComponentActivity() {
                 "DARK" -> true
                 else -> isSystemInDarkTheme()
             }
+            val scope = rememberCoroutineScope()
+            var isSubmitting by remember { mutableStateOf(false) }
 
             FinTrackTheme(darkTheme = darkTheme) {
                 Box(
@@ -114,17 +134,25 @@ class WidgetCategoryPickerActivity : ComponentActivity() {
                         note = note,
                         onDismiss = { finish() },
                         onCategorySelected = { category ->
-                            saveTransactionWithCategory(
-                                appModule = appModule,
-                                category = category,
-                                smsHash = smsHash,
-                                amount = amount,
-                                txType = txType,
-                                date = date,
-                                bankName = bankName,
-                                accountIdent = accountIdent,
-                                note = note
-                            )
+                            if (isSubmitting) return@CategoryPickerSheet
+                            isSubmitting = true
+                            scope.launch {
+                                val result = WidgetQuickRegister.registerPendingSms(
+                                    context = this@WidgetCategoryPickerActivity,
+                                    smsHash = smsHash,
+                                    requestedCategoryId = category.id
+                                )
+                                isSubmitting = false
+                                when (result) {
+                                    is WidgetRegisterResult.Success,
+                                    WidgetRegisterResult.Duplicate,
+                                    WidgetRegisterResult.Locked,
+                                    WidgetRegisterResult.NotPending -> finish()
+                                    else -> {
+                                        // Error toast already shown by WidgetQuickRegister
+                                    }
+                                }
+                            }
                         },
                         onOpenFullApp = {
                             openFullAppPreConfirm()
@@ -132,157 +160,6 @@ class WidgetCategoryPickerActivity : ComponentActivity() {
                     )
                 }
             }
-        }
-    }
-
-    private fun saveTransactionWithCategory(
-        appModule: com.example.di.AppModule,
-        category: CategoryEntity,
-        smsHash: String,
-        amount: Long,
-        txType: TransactionType,
-        date: Long,
-        bankName: String,
-        accountIdent: String,
-        note: String
-    ) {
-        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
-        scope.launch {
-            try {
-                if (appModule.transactionRepository.isSmsHashRegistered(smsHash)) {
-                    handleDuplicateAndFinish(smsHash)
-                    return@launch
-                }
-
-                val allAccounts = appModule.accountRepository.getAllAccountsList()
-                val matchedAccount = allAccounts.find { acc ->
-                    (accountIdent.isNotBlank() && (
-                        (acc.cardNumber != null && acc.cardNumber.contains(accountIdent)) ||
-                        (acc.shabaNumber != null && acc.shabaNumber.contains(accountIdent)) ||
-                        acc.name.contains(accountIdent)
-                    ))
-                } ?: allAccounts.find { acc ->
-                    bankName.isNotBlank() && (acc.name.contains(bankName, ignoreCase = true) || bankName.contains(acc.name, ignoreCase = true))
-                }
-                val accountId = matchedAccount?.id ?: allAccounts.firstOrNull()?.id
-
-                CategoryGuesser.saveLastUsedCategory(this@WidgetCategoryPickerActivity, txType, category.id)
-
-                val transaction = TransactionEntity(
-                    type = txType,
-                    amount = amount,
-                    accountId = accountId,
-                    categoryId = category.id,
-                    date = date,
-                    note = note.ifBlank { null },
-                    smsHash = smsHash
-                )
-
-                var isSuccess = false
-                var isDuplicate = false
-                if (txType == TransactionType.INCOME) {
-                    val matchingShares = try {
-                        appModule.groupExpenseRepository.findMatchingOpenShares(amount)
-                    } catch (e: Exception) {
-                        emptyList()
-                    }
-                    val bestMatch = matchingShares.firstOrNull()
-                    if (bestMatch != null) {
-                        try {
-                            appModule.groupExpenseRepository.settleShareWithIncomeTransaction(
-                                shareId = bestMatch.share.id,
-                                incomeTransaction = transaction
-                            )
-                            isSuccess = true
-                        } catch (e: com.example.data.repository.DuplicateSmsTransactionException) {
-                            isDuplicate = true
-                        } catch (e: Exception) {
-                            e.printStackTrace()
-                        }
-                    }
-                }
-
-                if (isDuplicate) {
-                    handleDuplicateAndFinish(smsHash)
-                    return@launch
-                }
-
-                if (!isSuccess) {
-                    val result = appModule.addTransactionUseCase(transaction)
-                    if (result.exceptionOrNull() is com.example.data.repository.DuplicateSmsTransactionException) {
-                        handleDuplicateAndFinish(smsHash)
-                        return@launch
-                    }
-                    isSuccess = result.isSuccess
-                }
-
-                if (isSuccess) {
-                    val currentItem = WidgetDataStore.getItems(this@WidgetCategoryPickerActivity).find { it.smsHash == smsHash }
-                    val extractedBalance = currentItem?.parsedSms?.balance
-                    if (accountId != null && extractedBalance != null && extractedBalance > 0L) {
-                        try {
-                            appModule.reconciliationRepository.recordSnapshot(
-                                accountId = accountId,
-                                smsDate = date,
-                                balance = extractedBalance,
-                                smsHash = smsHash
-                            )
-                        } catch (e: Exception) {
-                            e.printStackTrace()
-                        }
-                    }
-                    val remaining = WidgetDataStore.removeItem(this@WidgetCategoryPickerActivity, smsHash)
-                    val curIdx = WidgetStatusHelper.getCurrentTransactionIndex(this@WidgetCategoryPickerActivity)
-                    if (curIdx >= remaining.size) {
-                        WidgetStatusHelper.setCurrentTransactionIndex(this@WidgetCategoryPickerActivity, maxOf(0, remaining.size - 1))
-                    }
-                    WidgetStatusHelper.updateNewSmsCount(this@WidgetCategoryPickerActivity, remaining.size)
-                    WidgetStatusHelper.updateAllWidgets(this@WidgetCategoryPickerActivity)
-
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        Toast.makeText(
-                            this@WidgetCategoryPickerActivity,
-                            "ثبت شد — ${category.name}",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        finish()
-                    }
-                } else {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        Toast.makeText(
-                            this@WidgetCategoryPickerActivity,
-                            "خطا در ثبت — اپ را باز کنید",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }
-            } catch (e: com.example.data.repository.DuplicateSmsTransactionException) {
-                handleDuplicateAndFinish(smsHash)
-            } catch (e: Exception) {
-                e.printStackTrace()
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    Toast.makeText(this@WidgetCategoryPickerActivity, "خطا: ${e.message}", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-    }
-
-    private suspend fun handleDuplicateAndFinish(smsHash: String) {
-        val remaining = WidgetDataStore.removeItem(this@WidgetCategoryPickerActivity, smsHash)
-        val curIdx = WidgetStatusHelper.getCurrentTransactionIndex(this@WidgetCategoryPickerActivity)
-        if (curIdx >= remaining.size) {
-            WidgetStatusHelper.setCurrentTransactionIndex(this@WidgetCategoryPickerActivity, maxOf(0, remaining.size - 1))
-        }
-        WidgetStatusHelper.updateNewSmsCount(this@WidgetCategoryPickerActivity, remaining.size)
-        WidgetStatusHelper.updateAllWidgets(this@WidgetCategoryPickerActivity)
-
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-            Toast.makeText(
-                this@WidgetCategoryPickerActivity,
-                "این پیامک قبلاً ثبت شده است",
-                Toast.LENGTH_SHORT
-            ).show()
-            finish()
         }
     }
 
