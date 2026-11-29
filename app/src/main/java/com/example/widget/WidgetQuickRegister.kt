@@ -438,7 +438,7 @@ object WidgetQuickRegister {
                 } catch (_: Exception) {
                     emptyList()
                 }
-                val bestMatch = matchingShares.firstOrNull() ?: return false
+                val bestMatch = matchingShares.firstOrNull { it.isExact } ?: return false
                 return try {
                     appModule.groupExpenseRepository.settleShareWithIncomeTransaction(
                         shareId = bestMatch.share.id,

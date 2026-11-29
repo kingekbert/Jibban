@@ -49,7 +49,7 @@ abstract class FinTrackDatabase : RoomDatabase() {
     abstract fun accountBalanceAdjustmentDao(): com.example.data.local.dao.AccountBalanceAdjustmentDao
 
     companion object {
-        const val DATABASE_VERSION = 16
+        const val DATABASE_VERSION = 17
 
         @Volatile
         private var INSTANCE: FinTrackDatabase? = null
@@ -366,6 +366,17 @@ abstract class FinTrackDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_16_17 = object : androidx.room.migration.Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Default to 0 (false) for all pre-existing shares so legacy external
+                // settlement references are never misclassified as owned or auto-deleted.
+                db.execSQL(
+                    "ALTER TABLE `group_expense_shares` " +
+                        "ADD COLUMN `settlementTransactionOwned` INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
         fun getInstance(context: Context): FinTrackDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -385,7 +396,8 @@ abstract class FinTrackDatabase : RoomDatabase() {
                     MIGRATION_12_13,
                     MIGRATION_13_14,
                     MIGRATION_14_15,
-                    MIGRATION_15_16
+                    MIGRATION_15_16,
+                    MIGRATION_16_17
                 )
                 .build()
                 INSTANCE = instance

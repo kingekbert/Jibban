@@ -595,6 +595,9 @@ class BackupManager internal constructor(
                 if (share.settledTransactionId != null && share.settledTransactionId !in transactionIds) {
                     return "ارجاع نامعتبر به تراکنش تسویه در جدول سهم‌ها یافت شد."
                 }
+                if (share.settlementTransactionOwned && (!share.isSettled || share.settledTransactionId == null)) {
+                    return "وضعیت مالکیت تراکنش تسویه در جدول سهم‌ها نامعتبر است."
+                }
             }
         }
 

@@ -1,5 +1,6 @@
 package com.example.domain.group
 
+import com.example.data.local.FinTrackDatabase
 import com.example.data.local.dao.GroupExpenseDao
 import com.example.data.local.dao.TransactionDao
 import com.example.data.local.entity.GroupExpenseEntity
@@ -9,30 +10,62 @@ import com.example.data.local.entity.TransactionType
 import com.example.domain.validation.FinancialValidationException
 
 /**
- * Shared atomic helper for safe group expense updates, removal, and partial-share merging.
+ * Shared atomic helper for safe group expense updates, removal, ownership-verified settlement
+ * cleanup, and partial-share merging.
  *
- * Policy for settled participants during group expense editing:
- * - If a previously settled participant remains with the exact same total share amount, their
- *   existing settlement state (`isSettled`, `settledTransactionId`, and any remaining open portion
- *   from partial settlements) is preserved cleanly.
- * - If a settled participant's share amount changes, or the participant is removed/renamed, or the
- *   group expense is disabled/converted away from EXPENSE:
- *   - We NEVER preserve `isSettled = true` for a mismatched amount and NEVER leave an orphan
- *     settlement transaction behind.
- *   - If the invalidated settlement transaction is exclusively tied to this group expense, it is
- *     atomically deleted so bank balances stay exact.
- *   - If the invalidated settlement transaction is shared with another group expense (from a
- *     multi-expense person settlement), the edit is rejected with a clear validation error asking
- *     the user to unsettle that combined settlement first.
+ * Ownership & safety policy for settlement transactions:
+ * - Pre-existing or externally supplied income transactions linked as settlement references
+ *   (`settlementTransactionOwned == false`) are NEVER deleted when a share is edited, renamed,
+ *   removed, or unsettled; they are only detached safely.
+ * - Synthetic income transactions explicitly created by a group settlement operation
+ *   (`settlementTransactionOwned == true`) are deleted ONLY after verifying that:
+ *     1. Every share referencing the transaction marks `settlementTransactionOwned == true`,
+ *     2. No other group expense or preserved share still references it, and
+ *     3. It has no incompatible financial dependencies (SMS hash, recurring link, transfer link,
+ *        savings goal entries, debt source/settlement links, or owned group expense).
+ * - If an invalidated settlement transaction (owned or external) is shared with another group
+ *   expense or preserved share, the edit is rejected with a clear validation error so combined
+ *   cross-expense settlements are never corrupted.
  */
 object GroupExpenseSyncHelper {
+
+    /**
+     * Verifies that a detached settlement transaction is safe to delete without removing any
+     * user-owned financial record or cascade-deleting unrelated savings, debt, transfer, or
+     * group expense dependencies.
+     *
+     * Must be called AFTER detaching the invalidated shares from [txId] inside the active DB
+     * transaction.
+     */
+    suspend fun canSafelyDeleteOwnedSettlementTransaction(
+        txId: Long,
+        groupDao: GroupExpenseDao,
+        transactionDao: TransactionDao,
+        database: FinTrackDatabase? = null
+    ): Boolean {
+        val tx = transactionDao.getByIdSync(txId) ?: return false
+        if (tx.type != TransactionType.INCOME) return false
+        if (!tx.smsHash.isNullOrBlank()) return false
+        if (tx.recurringId != null) return false
+        if (tx.linkedTransferId != null) return false
+        if (transactionDao.getLinkedTransferFees(txId).isNotEmpty()) return false
+        if (groupDao.getByTransactionId(txId) != null) return false
+        if (groupDao.getSharesBySettledTransactionId(txId).isNotEmpty()) return false
+        if (database != null) {
+            if (database.savingsGoalDao().getEntriesByTransactionId(txId).isNotEmpty()) return false
+            if (database.debtDao().getBySourceTransactionId(txId) != null) return false
+            if (database.debtDao().getBySettlementTransactionId(txId) != null) return false
+        }
+        return true
+    }
 
     suspend fun replaceGroupExpenseSafely(
         transactionId: Long,
         shareMode: GroupExpenseShareMode,
         newShares: List<Pair<String, Long>>,
         groupDao: GroupExpenseDao,
-        transactionDao: TransactionDao
+        transactionDao: TransactionDao,
+        database: FinTrackDatabase? = null
     ) {
         val existingGroup = groupDao.getByTransactionId(transactionId)
         val existingGroupId = existingGroup?.groupExpense?.id
@@ -46,7 +79,7 @@ object GroupExpenseSyncHelper {
 
         val plannedShares = mutableListOf<GroupExpenseShareEntity>()
         val preservedTxIds = mutableSetOf<Long>()
-        val invalidatedTxIds = mutableSetOf<Long>()
+        val invalidatedSharesByTxId = linkedMapOf<Long, MutableList<GroupExpenseShareEntity>>()
 
         for ((rawName, newAmount) in newShares) {
             val trimmed = rawName.trim()
@@ -61,7 +94,12 @@ object GroupExpenseSyncHelper {
                     val txId = settledRow.settledTransactionId
                     val txStillValid = if (txId != null) {
                         val tx = transactionDao.getByIdSync(txId)
-                        tx != null && tx.type == TransactionType.INCOME
+                        if (tx != null && tx.type == TransactionType.INCOME && tx.amount > 0L) {
+                            val allLinked = groupDao.getSharesBySettledTransactionId(txId)
+                            allLinked.sumOf { it.amount } == tx.amount
+                        } else {
+                            false
+                        }
                     } else {
                         true
                     }
@@ -73,14 +111,14 @@ object GroupExpenseSyncHelper {
                                 personName = trimmed,
                                 amount = settledRow.amount,
                                 isSettled = true,
-                                settledTransactionId = txId
+                                settledTransactionId = txId,
+                                settlementTransactionOwned = settledRow.settlementTransactionOwned
                             )
                         )
                         if (txId != null) preservedTxIds.add(txId)
                         settledSum += settledRow.amount
                     } else {
-                        // Underlying settlement tx no longer valid -> restore as open amount
-                        // (will be merged into remainingOpen below)
+                        // Underlying settlement tx no longer valid -> detach and restore as open
                     }
                 }
                 val remainingOpen = newAmount - settledSum
@@ -91,42 +129,62 @@ object GroupExpenseSyncHelper {
                             personName = trimmed,
                             amount = remainingOpen,
                             isSettled = false,
-                            settledTransactionId = null
+                            settledTransactionId = null,
+                            settlementTransactionOwned = false
                         )
                     )
                 }
             } else {
-                prevSettled.mapNotNull { it.settledTransactionId }.forEach { invalidatedTxIds.add(it) }
+                prevSettled.forEach { settledRow ->
+                    val txId = settledRow.settledTransactionId
+                    if (txId != null) {
+                        invalidatedSharesByTxId.getOrPut(txId) { mutableListOf() }.add(settledRow)
+                    }
+                }
                 plannedShares.add(
                     GroupExpenseShareEntity(
                         groupExpenseId = 0L,
                         personName = trimmed,
                         amount = newAmount,
                         isSettled = false,
-                        settledTransactionId = null
+                        settledTransactionId = null,
+                        settlementTransactionOwned = false
                     )
                 )
             }
         }
 
-        // Any remaining participants were removed or renamed -> invalidate their settled transactions
+        // Any remaining participants were removed or renamed -> invalidate their settlement links
         existingByKey.values.flatten()
             .filter { it.isSettled }
-            .mapNotNull { it.settledTransactionId }
-            .forEach { invalidatedTxIds.add(it) }
+            .forEach { settledRow ->
+                val txId = settledRow.settledTransactionId
+                if (txId != null) {
+                    invalidatedSharesByTxId.getOrPut(txId) { mutableListOf() }.add(settledRow)
+                }
+            }
 
-        // Ensure no invalidated settlement tx is shared with another group expense or still preserved
+        // Reject if any invalidated settlement tx is shared with another group expense or preserved share
         validateInvalidatedSettlementTransactions(
-            invalidatedTxIds = invalidatedTxIds,
+            invalidatedTxIds = invalidatedSharesByTxId.keys,
             preservedTxIds = preservedTxIds,
             currentGroupExpenseId = existingGroupId,
             groupDao = groupDao
         )
 
-        // Atomically replace group expense + shares and remove invalidated unshared settlement txs
+        // Atomically replace group expense + shares (detaching all previous share references)
         groupDao.deleteByTransactionId(transactionId)
-        for (txId in invalidatedTxIds) {
-            transactionDao.deleteById(txId)
+
+        // Delete ONLY settlement transactions that are exclusively owned by the invalidated
+        // settlement and have no incompatible dependencies (never delete pre-existing/external txs!)
+        for ((txId, invalidatedShares) in invalidatedSharesByTxId) {
+            val exclusivelyOwned = invalidatedShares.isNotEmpty() &&
+                invalidatedShares.all { it.settlementTransactionOwned }
+            if (exclusivelyOwned &&
+                canSafelyDeleteOwnedSettlementTransaction(txId, groupDao, transactionDao, database)
+            ) {
+                transactionDao.deleteById(txId)
+            }
         }
 
         val groupExpenseId = groupDao.insertGroupExpense(
@@ -148,30 +206,46 @@ object GroupExpenseSyncHelper {
     }
 
     /**
-     * Safely removes a group expense when disabled or converted away from EXPENSE, cleaning up
-     * exclusive settlement transactions and rejecting if a combined cross-expense settlement exists.
+     * Safely removes a group expense when disabled or converted away from EXPENSE:
+     * - Rejects removal if any settled share belongs to a combined cross-expense settlement.
+     * - Detaches external/pre-existing settlement references WITHOUT deleting those transactions.
+     * - Deletes exclusively-owned synthetic settlement transactions only after verifying they have
+     *   no incompatible financial dependencies.
      */
     suspend fun removeGroupExpenseSafely(
         transactionId: Long,
         groupDao: GroupExpenseDao,
-        transactionDao: TransactionDao
+        transactionDao: TransactionDao,
+        database: FinTrackDatabase? = null
     ) {
         val existingGroup = groupDao.getByTransactionId(transactionId) ?: return
-        val invalidatedTxIds = existingGroup.shares
+        val invalidatedSharesByTxId = linkedMapOf<Long, MutableList<GroupExpenseShareEntity>>()
+        existingGroup.shares
             .filter { it.isSettled }
-            .mapNotNull { it.settledTransactionId }
-            .toSet()
+            .forEach { share ->
+                val txId = share.settledTransactionId
+                if (txId != null) {
+                    invalidatedSharesByTxId.getOrPut(txId) { mutableListOf() }.add(share)
+                }
+            }
 
         validateInvalidatedSettlementTransactions(
-            invalidatedTxIds = invalidatedTxIds,
+            invalidatedTxIds = invalidatedSharesByTxId.keys,
             preservedTxIds = emptySet(),
             currentGroupExpenseId = existingGroup.groupExpense.id,
             groupDao = groupDao
         )
 
         groupDao.deleteByTransactionId(transactionId)
-        for (txId in invalidatedTxIds) {
-            transactionDao.deleteById(txId)
+
+        for ((txId, invalidatedShares) in invalidatedSharesByTxId) {
+            val exclusivelyOwned = invalidatedShares.isNotEmpty() &&
+                invalidatedShares.all { it.settlementTransactionOwned }
+            if (exclusivelyOwned &&
+                canSafelyDeleteOwnedSettlementTransaction(txId, groupDao, transactionDao, database)
+            ) {
+                transactionDao.deleteById(txId)
+            }
         }
     }
 
@@ -193,7 +267,7 @@ object GroupExpenseSyncHelper {
 
         val primary = openRows.first()
         val combinedAmount = openRows.sumOf { it.amount }
-        groupDao.updateShare(primary.copy(amount = combinedAmount))
+        groupDao.updateShare(primary.copy(amount = combinedAmount, settlementTransactionOwned = false))
         for (extra in openRows.drop(1)) {
             groupDao.deleteShareById(extra.id)
         }

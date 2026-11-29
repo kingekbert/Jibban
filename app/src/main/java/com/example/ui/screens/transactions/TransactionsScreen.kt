@@ -173,10 +173,14 @@ fun TransactionsScreen(
                     )
                 }
                 is TransactionsViewModel.TransactionActionEvent.Error -> {
-                    snackbarHostState.showSnackbar(
+                    val result = snackbarHostState.showSnackbar(
                         message = event.message,
+                        actionLabel = if (event.retrySnapshotId != null) "تلاش مجدد" else null,
                         duration = SnackbarDuration.Long
                     )
+                    if (result == SnackbarResult.ActionPerformed && event.retrySnapshotId != null) {
+                        viewModel.undoDelete(event.retrySnapshotId)
+                    }
                 }
             }
         }

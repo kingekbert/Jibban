@@ -29,7 +29,7 @@ interface GroupExpenseDao {
     @Query("DELETE FROM group_expenses WHERE transactionId = :transactionId")
     suspend fun deleteByTransactionId(transactionId: Long)
 
-    @Query("UPDATE group_expense_shares SET isSettled = 0, settledTransactionId = NULL WHERE settledTransactionId = :transactionId")
+    @Query("UPDATE group_expense_shares SET isSettled = 0, settledTransactionId = NULL, settlementTransactionOwned = 0 WHERE settledTransactionId = :transactionId")
     suspend fun unsettleSharesByTransactionId(transactionId: Long): Int
 
     @Transaction

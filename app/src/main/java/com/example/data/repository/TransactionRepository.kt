@@ -315,14 +315,16 @@ class TransactionRepository(
                             shareMode = shareMode,
                             newShares = shares,
                             groupDao = groupDao,
-                            transactionDao = transactionDao
+                            transactionDao = transactionDao,
+                            database = database
                         )
                     } else if (normalizedUpdated.type == TransactionType.EXPENSE) {
                         // Only need explicit removal when type remained EXPENSE (non-EXPENSE already removed above)
                         GroupExpenseSyncHelper.removeGroupExpenseSafely(
                             transactionId = normalizedUpdated.id,
                             groupDao = groupDao,
-                            transactionDao = transactionDao
+                            transactionDao = transactionDao,
+                            database = database
                         )
                     }
                 } else {

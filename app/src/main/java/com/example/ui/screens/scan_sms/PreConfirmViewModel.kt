@@ -226,11 +226,12 @@ class PreConfirmViewModel(
                         diffPercent = result.diffPercent
                     )
                 }
+                val exactMatches = mapped.filter { it.isExact }
                 _uiState.update {
                     it.copy(
-                        matchedDongs = mapped,
-                        selectedMatchedDongId = mapped.firstOrNull()?.shareId,
-                        settleDongEnabled = mapped.isNotEmpty()
+                        matchedDongs = exactMatches,
+                        selectedMatchedDongId = exactMatches.firstOrNull()?.shareId,
+                        settleDongEnabled = exactMatches.isNotEmpty()
                     )
                 }
             } catch (e: Exception) {

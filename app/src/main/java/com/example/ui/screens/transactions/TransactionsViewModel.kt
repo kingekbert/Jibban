@@ -10,8 +10,10 @@ import com.example.data.local.entity.TransactionType
 import com.example.data.local.relation.TransactionWithDetails
 import com.example.data.repository.AccountRepository
 import com.example.data.repository.CategoryRepository
+import com.example.data.repository.DuplicateSmsTransactionException
 import com.example.data.repository.TransactionRepository
 import com.example.domain.transaction.DeletedTransactionSnapshot
+import com.example.domain.validation.FinancialValidationException
 import com.example.util.JalaliDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -87,7 +89,10 @@ data class TransactionsUiState(
 class TransactionsViewModel(
     private val transactionRepository: TransactionRepository,
     private val accountRepository: AccountRepository,
-    private val categoryRepository: CategoryRepository
+    private val categoryRepository: CategoryRepository,
+    private val restoreTransactionAction: suspend (DeletedTransactionSnapshot) -> Long = { snapshot ->
+        transactionRepository.restoreDeletedTransaction(snapshot)
+    }
 ) : ViewModel() {
 
     private val _selectedPeriod = MutableStateFlow(DateFilterPeriod.ALL)
@@ -107,7 +112,10 @@ class TransactionsViewModel(
     sealed class TransactionActionEvent {
         data class Deleted(val snapshotId: String, val message: String = "تراکنش حذف شد") : TransactionActionEvent()
         data class Info(val message: String) : TransactionActionEvent()
-        data class Error(val message: String) : TransactionActionEvent()
+        data class Error(
+            val message: String,
+            val retrySnapshotId: String? = null
+        ) : TransactionActionEvent()
     }
 
     private val _actionEvents = MutableSharedFlow<TransactionActionEvent>(extraBufferCapacity = 8)
@@ -115,6 +123,7 @@ class TransactionsViewModel(
 
     private val deleteUndoMutex = Mutex()
     private val pendingUndoSnapshot = AtomicReference<DeletedTransactionSnapshot?>(null)
+    private val restoredSnapshotIds = mutableSetOf<String>()
 
     val uiState: StateFlow<TransactionsUiState> = combine(
         transactionRepository.allTransactionsWithDetails,
@@ -408,49 +417,104 @@ class TransactionsViewModel(
 
     fun deleteTransaction(transaction: TransactionEntity) {
         viewModelScope.launch {
-            deleteUndoMutex.withLock {
-                try {
-                    val snapshot = transactionRepository.deleteTransactionWithSnapshot(transaction)
-                    if (snapshot != null) {
-                        pendingUndoSnapshot.set(snapshot)
-                        _actionEvents.tryEmit(TransactionActionEvent.Deleted(snapshot.snapshotId))
-                    } else {
-                        _actionEvents.tryEmit(TransactionActionEvent.Error("تراکنش مورد نظر یافت نشد"))
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    android.util.Log.e("TransactionsVM", "Failed to delete transaction ${transaction.id}", e)
-                    _actionEvents.tryEmit(
-                        TransactionActionEvent.Error(e.message ?: "خطا در حذف تراکنش")
-                    )
+            deleteTransactionSuspending(transaction)
+        }
+    }
+
+    internal suspend fun deleteTransactionSuspending(transaction: TransactionEntity): DeletedTransactionSnapshot? {
+        return deleteUndoMutex.withLock {
+            try {
+                val snapshot = transactionRepository.deleteTransactionWithSnapshot(transaction)
+                if (snapshot != null) {
+                    pendingUndoSnapshot.set(snapshot)
+                    _actionEvents.tryEmit(TransactionActionEvent.Deleted(snapshot.snapshotId))
+                } else {
+                    _actionEvents.tryEmit(TransactionActionEvent.Error("تراکنش مورد نظر یافت نشد"))
                 }
+                snapshot
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("TransactionsVM", "Failed to delete transaction ${transaction.id}", e)
+                _actionEvents.tryEmit(
+                    TransactionActionEvent.Error(e.message ?: "خطا در حذف تراکنش")
+                )
+                null
             }
         }
     }
 
+    internal fun hasPendingUndoSnapshot(snapshotId: String? = null): Boolean {
+        val current = pendingUndoSnapshot.get() ?: return false
+        return snapshotId == null || current.snapshotId == snapshotId
+    }
+
+    internal fun currentPendingUndoSnapshotId(): String? = pendingUndoSnapshot.get()?.snapshotId
+
     fun undoDelete(expectedSnapshotId: String? = null) {
         viewModelScope.launch {
-            deleteUndoMutex.withLock {
-                val snapshot = pendingUndoSnapshot.get() ?: return@withLock
-                if (expectedSnapshotId != null && snapshot.snapshotId != expectedSnapshotId) {
-                    return@withLock
-                }
-                // Consume snapshot immediately before restore so concurrent/repeated calls can never duplicate
-                if (!pendingUndoSnapshot.compareAndSet(snapshot, null)) {
-                    return@withLock
-                }
-                try {
-                    transactionRepository.restoreDeletedTransaction(snapshot)
-                    _actionEvents.tryEmit(TransactionActionEvent.Info("تراکنش با موفقیت بازگردانی شد"))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    android.util.Log.e("TransactionsVM", "Failed to undo transaction delete", e)
-                    _actionEvents.tryEmit(
-                        TransactionActionEvent.Error(e.message ?: "بازگردانی تراکنش ممکن نیست")
+            undoDeleteSuspending(expectedSnapshotId)
+        }
+    }
+
+    /**
+     * Restores the pending deleted transaction snapshot reliably:
+     * - Serialized via [deleteUndoMutex] so concurrent calls never race or duplicate.
+     * - Preserves [pendingUndoSnapshot] until restoration actually succeeds in the database.
+     * - Consumes [pendingUndoSnapshot] and records its identity ONLY after successful restoration.
+     * - On coroutine cancellation, leaves [pendingUndoSnapshot] intact for a subsequent attempt.
+     * - On conflict errors ([FinancialValidationException], [DuplicateSmsTransactionException]),
+     *   reports a clear explanation without destroying the snapshot or existing records and
+     *   without offering a blind auto-retry action (`retrySnapshotId = null`).
+     * - On transient/unexpected failures, keeps the snapshot retryable (`retrySnapshotId` set).
+     */
+    internal suspend fun undoDeleteSuspending(expectedSnapshotId: String? = null): Boolean {
+        return deleteUndoMutex.withLock {
+            val snapshot = pendingUndoSnapshot.get() ?: return@withLock false
+            if (expectedSnapshotId != null && snapshot.snapshotId != expectedSnapshotId) {
+                return@withLock false
+            }
+            if (snapshot.snapshotId in restoredSnapshotIds) {
+                pendingUndoSnapshot.compareAndSet(snapshot, null)
+                return@withLock false
+            }
+
+            try {
+                restoreTransactionAction(snapshot)
+                restoredSnapshotIds.add(snapshot.snapshotId)
+                pendingUndoSnapshot.compareAndSet(snapshot, null)
+                _actionEvents.tryEmit(TransactionActionEvent.Info("تراکنش با موفقیت بازگردانی شد"))
+                true
+            } catch (e: CancellationException) {
+                // Keep pendingUndoSnapshot intact so cancellation never loses user undo state
+                throw e
+            } catch (e: DuplicateSmsTransactionException) {
+                android.util.Log.w("TransactionsVM", "Undo blocked by SMS conflict for ${snapshot.snapshotId}", e)
+                _actionEvents.tryEmit(
+                    TransactionActionEvent.Error(
+                        message = e.message ?: "بازگردانی به دلیل ثبت مجدد این پیامک ممکن نیست",
+                        retrySnapshotId = null
                     )
-                }
+                )
+                false
+            } catch (e: FinancialValidationException) {
+                android.util.Log.w("TransactionsVM", "Undo blocked by validation conflict for ${snapshot.snapshotId}", e)
+                _actionEvents.tryEmit(
+                    TransactionActionEvent.Error(
+                        message = e.message ?: "بازگردانی به دلیل تداخل با داده‌های فعلی ممکن نیست",
+                        retrySnapshotId = null
+                    )
+                )
+                false
+            } catch (e: Exception) {
+                android.util.Log.e("TransactionsVM", "Failed to undo transaction delete", e)
+                _actionEvents.tryEmit(
+                    TransactionActionEvent.Error(
+                        message = e.message ?: "بازگردانی تراکنش ناموفق بود؛ می‌توانید دوباره تلاش کنید",
+                        retrySnapshotId = snapshot.snapshotId
+                    )
+                )
+                false
             }
         }
     }

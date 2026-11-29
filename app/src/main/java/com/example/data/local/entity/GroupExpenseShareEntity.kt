@@ -1,5 +1,6 @@
 package com.example.data.local.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -33,5 +34,7 @@ data class GroupExpenseShareEntity(
     val personName: String,
     val amount: Long, // Amount in Rial
     val isSettled: Boolean = false,
-    val settledTransactionId: Long? = null
+    val settledTransactionId: Long? = null,
+    @ColumnInfo(defaultValue = "0")
+    val settlementTransactionOwned: Boolean = false
 )

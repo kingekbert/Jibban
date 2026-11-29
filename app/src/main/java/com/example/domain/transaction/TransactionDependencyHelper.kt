@@ -28,6 +28,7 @@ data class DeletedTransactionSnapshot(
     val groupExpense: GroupExpenseEntity? = null,
     val groupShares: List<GroupExpenseShareEntity> = emptyList(),
     val unsettledGroupShareIds: List<Long> = emptyList(),
+    val unsettledGroupShares: List<GroupExpenseShareEntity> = emptyList(),
     val deletedAutoDebt: DebtEntity? = null,
     val unsettledDebtSnapshot: DebtEntity? = null
 )
@@ -141,7 +142,8 @@ internal object TransactionDependencyHelper {
             GroupExpenseSyncHelper.removeGroupExpenseSafely(
                 transactionId = updated.id,
                 groupDao = db.groupExpenseDao(),
-                transactionDao = db.transactionDao()
+                transactionDao = db.transactionDao(),
+                database = db
             )
         }
 
@@ -280,11 +282,22 @@ internal object TransactionDependencyHelper {
             debtDao.delete(linkedAutoDebt)
         }
 
-        // 4. Capture & unsettle any group expense shares settled by this transaction
+        // 4. Capture & unsettle any group expense shares settled by this transaction,
+        //    and merge fragmented open shares so partial settlement deletion leaves no duplicates.
         val settledShares = groupDao.getSharesBySettledTransactionId(existing.id)
         val unsettledGroupShareIds = settledShares.map { it.id }
         if (unsettledGroupShareIds.isNotEmpty()) {
             groupDao.unsettleSharesByTransactionId(existing.id)
+            settledShares
+                .map { it.groupExpenseId to it.personName }
+                .distinctBy { it.first to it.second.trim().lowercase() }
+                .forEach { (groupExpenseId, personName) ->
+                    GroupExpenseSyncHelper.mergeOpenSharesForPerson(
+                        groupExpenseId = groupExpenseId,
+                        personName = personName,
+                        groupDao = groupDao
+                    )
+                }
         }
 
         // 5. Capture owned group expense + shares before FK CASCADE removes them
@@ -317,6 +330,7 @@ internal object TransactionDependencyHelper {
             groupExpense = ownedGroup?.groupExpense,
             groupShares = ownedGroup?.shares.orEmpty(),
             unsettledGroupShareIds = unsettledGroupShareIds,
+            unsettledGroupShares = settledShares,
             deletedAutoDebt = linkedAutoDebt,
             unsettledDebtSnapshot = settledDebt
         )
@@ -435,23 +449,102 @@ internal object TransactionDependencyHelper {
                         id = 0L,
                         groupExpenseId = restoredGroupId,
                         isSettled = keepSettled,
-                        settledTransactionId = if (keepSettled) settledTxId else null
+                        settledTransactionId = if (keepSettled) settledTxId else null,
+                        settlementTransactionOwned = if (keepSettled) share.settlementTransactionOwned else false
                     )
                 }
                 groupDao.insertShares(sharesToRestore)
             }
         }
 
-        // 7. Restore settlement links on group shares that were unsettled by this deletion
-        for (shareId in snapshot.unsettledGroupShareIds) {
-            val currentShare = groupDao.getShareById(shareId)
-            if (currentShare != null && !currentShare.isSettled && currentShare.settledTransactionId == null) {
-                groupDao.updateShare(
-                    currentShare.copy(
-                        isSettled = true,
-                        settledTransactionId = restoredTxId
+        // 7. Restore settlement links (and split back any merged partial shares) on group shares
+        //    that were unsettled by this deletion
+        if (snapshot.unsettledGroupShares.isNotEmpty()) {
+            for (prevShare in snapshot.unsettledGroupShares) {
+                val exactRow = groupDao.getShareById(prevShare.id)
+                if (exactRow != null && !exactRow.isSettled && exactRow.settledTransactionId == null) {
+                    if (exactRow.amount == prevShare.amount) {
+                        groupDao.updateShare(
+                            exactRow.copy(
+                                isSettled = true,
+                                settledTransactionId = restoredTxId,
+                                settlementTransactionOwned = prevShare.settlementTransactionOwned
+                            )
+                        )
+                    } else if (exactRow.amount > prevShare.amount) {
+                        // This row absorbed a merged partial share on deletion -> split back cleanly
+                        groupDao.updateShare(
+                            exactRow.copy(
+                                amount = exactRow.amount - prevShare.amount,
+                                isSettled = false,
+                                settledTransactionId = null,
+                                settlementTransactionOwned = false
+                            )
+                        )
+                        groupDao.insertShares(
+                            listOf(
+                                prevShare.copy(
+                                    id = 0L,
+                                    isSettled = true,
+                                    settledTransactionId = restoredTxId,
+                                    settlementTransactionOwned = prevShare.settlementTransactionOwned
+                                )
+                            )
+                        )
+                    }
+                } else {
+                    // Original row was merged into a sibling open row -> locate & restore cleanly
+                    val normalizedPerson = prevShare.personName.trim().lowercase()
+                    val openSibling = groupDao.getSharesByGroupExpenseId(prevShare.groupExpenseId)
+                        .firstOrNull {
+                            !it.isSettled &&
+                                it.settledTransactionId == null &&
+                                it.personName.trim().lowercase() == normalizedPerson &&
+                                it.amount >= prevShare.amount
+                        }
+                    if (openSibling != null) {
+                        if (openSibling.amount == prevShare.amount) {
+                            groupDao.updateShare(
+                                openSibling.copy(
+                                    isSettled = true,
+                                    settledTransactionId = restoredTxId,
+                                    settlementTransactionOwned = prevShare.settlementTransactionOwned
+                                )
+                            )
+                        } else {
+                            groupDao.updateShare(
+                                openSibling.copy(
+                                    amount = openSibling.amount - prevShare.amount,
+                                    isSettled = false,
+                                    settledTransactionId = null,
+                                    settlementTransactionOwned = false
+                                )
+                            )
+                            groupDao.insertShares(
+                                listOf(
+                                    prevShare.copy(
+                                        id = 0L,
+                                        isSettled = true,
+                                        settledTransactionId = restoredTxId,
+                                        settlementTransactionOwned = prevShare.settlementTransactionOwned
+                                    )
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            for (shareId in snapshot.unsettledGroupShareIds) {
+                val currentShare = groupDao.getShareById(shareId)
+                if (currentShare != null && !currentShare.isSettled && currentShare.settledTransactionId == null) {
+                    groupDao.updateShare(
+                        currentShare.copy(
+                            isSettled = true,
+                            settledTransactionId = restoredTxId
+                        )
                     )
-                )
+                }
             }
         }
 
