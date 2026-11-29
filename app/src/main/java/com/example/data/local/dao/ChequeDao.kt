@@ -44,8 +44,19 @@ interface ChequeDao {
     @Query("SELECT * FROM cheques WHERE status = 'PENDING' AND dueDate <= :timestamp ORDER BY dueDate ASC")
     fun getDueBefore(timestamp: Long): Flow<List<ChequeEntity>>
 
+    @Query("SELECT * FROM cheques WHERE clearedTransactionId = :transactionId LIMIT 1")
+    suspend fun getByClearedTransactionId(transactionId: Long): ChequeEntity?
+
     @Query("UPDATE cheques SET status = :status, clearedDate = :clearedDate WHERE id = :id")
     suspend fun updateStatus(id: Long, status: ChequeStatus, clearedDate: Long?)
+
+    @Query("UPDATE cheques SET status = :status, clearedDate = :clearedDate, clearedTransactionId = :clearedTransactionId WHERE id = :id")
+    suspend fun updateClearState(
+        id: Long,
+        status: ChequeStatus,
+        clearedDate: Long?,
+        clearedTransactionId: Long?
+    )
 
     @Query("DELETE FROM cheques")
     suspend fun deleteAll()

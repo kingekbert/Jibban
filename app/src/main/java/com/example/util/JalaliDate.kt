@@ -168,9 +168,6 @@ data class JalaliDate(
             for (i in 0 until gm) {
                 days += gDaysInMonth[i]
             }
-            if (gm > 2 && ((gy % 4 == 0 && gy % 100 != 0) || (gy % 400 == 0))) {
-                days++
-            }
             days += gd
 
             var jy = -1595 + (33 * (days / 12053))

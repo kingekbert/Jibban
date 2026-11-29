@@ -42,6 +42,7 @@ class RecurringTransactionsViewModel(
     private val _successMessage = MutableStateFlow<String?>(null)
     private val _errorMessage = MutableStateFlow<String?>(null)
     private val _isExecuting = MutableStateFlow(false)
+    private val executionGuard = java.util.concurrent.atomic.AtomicBoolean(false)
 
     val uiState: StateFlow<RecurringUiState> = combine(
         recurringRepository.getAll(),
@@ -98,7 +99,7 @@ class RecurringTransactionsViewModel(
         onSuccess: () -> Unit = {},
         onError: () -> Unit = {}
     ) {
-        if (_isExecuting.value) return
+        if (!executionGuard.compareAndSet(false, true)) return
         _isExecuting.value = true
         viewModelScope.launch {
             try {
@@ -126,6 +127,7 @@ class RecurringTransactionsViewModel(
                 onError()
             } finally {
                 _isExecuting.value = false
+                executionGuard.set(false)
             }
         }
     }
@@ -135,8 +137,11 @@ class RecurringTransactionsViewModel(
             try {
                 val updated = item.recurring.copy(isActive = !item.recurring.isActive)
                 recurringRepository.update(updated)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("RecurringVM", "Failed to toggle active for ${item.recurring.id}", e)
+                _errorMessage.value = e.message ?: "خطا در تغییر وضعیت تراکنش دوره‌ای"
             }
         }
     }
@@ -145,9 +150,11 @@ class RecurringTransactionsViewModel(
         viewModelScope.launch {
             try {
                 recurringRepository.delete(item.recurring)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("RecurringVM", "Failed to delete item ${item.recurring.id}", e)
-                _errorMessage.value = "خطا در حذف مورد"
+                _errorMessage.value = e.message ?: "خطا در حذف مورد"
             }
         }
     }
@@ -157,9 +164,11 @@ class RecurringTransactionsViewModel(
             try {
                 recurringRepository.insert(item.recurring)
                 _successMessage.value = "«${item.recurring.title}» با موفقیت بازگردانده شد"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("RecurringVM", "Failed to restore item ${item.recurring.id}", e)
-                _errorMessage.value = "خطا در بازگردانی مورد"
+                _errorMessage.value = e.message ?: "خطا در بازگردانی مورد"
             }
         }
     }

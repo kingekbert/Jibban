@@ -535,7 +535,13 @@ fun ClearChequeDialog(
     onConfirm: (accountId: Long) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var selectedAccountId by remember { mutableStateOf(accounts.firstOrNull()?.id ?: 0L) }
+    var selectedAccountId by remember(cheque.id, accounts) {
+        mutableStateOf(
+            cheque.accountId?.takeIf { id -> accounts.any { it.id == id } }
+                ?: accounts.firstOrNull()?.id
+                ?: 0L
+        )
+    }
     var accountDropdownExpanded by remember { mutableStateOf(false) }
 
     val isPayable = cheque.type == ChequeType.PAYABLE
@@ -591,6 +597,7 @@ fun ClearChequeDialog(
         confirmButton = {
             Button(
                 onClick = { onConfirm(selectedAccountId) },
+                enabled = selectedAccountId > 0L,
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.incomeColor)
             ) {
                 Text("تأیید و تسویه")

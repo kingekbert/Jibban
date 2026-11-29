@@ -63,7 +63,10 @@ class SavingsGoalsViewModel(
         initialValue = SavingsGoalsUiState(isLoading = true)
     )
 
+    private val isProcessingAction = java.util.concurrent.atomic.AtomicBoolean(false)
+
     fun deposit(goalId: Long, amount: Long, accountId: Long) {
+        if (!isProcessingAction.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
                 savingsGoalRepository.deposit(goalId, amount, accountId, transactionRepository)
@@ -72,11 +75,14 @@ class SavingsGoalsViewModel(
                 throw e
             } catch (e: Exception) {
                 _successMessage.value = e.message ?: "خطا در واریز به هدف پس‌انداز"
+            } finally {
+                isProcessingAction.set(false)
             }
         }
     }
 
     fun withdraw(goalId: Long, amount: Long, accountId: Long) {
+        if (!isProcessingAction.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
                 savingsGoalRepository.withdraw(goalId, amount, accountId, transactionRepository)
@@ -85,20 +91,34 @@ class SavingsGoalsViewModel(
                 throw e
             } catch (e: Exception) {
                 _successMessage.value = e.message ?: "خطا در برداشت از پس‌انداز"
+            } finally {
+                isProcessingAction.set(false)
             }
         }
     }
 
     fun delete(goal: SavingsGoalEntity) {
         viewModelScope.launch {
-            savingsGoalRepository.delete(goal)
+            try {
+                savingsGoalRepository.delete(goal)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _successMessage.value = e.message ?: "خطا در حذف هدف پس‌انداز"
+            }
         }
     }
 
     fun restore(item: SavingsGoalWithDetails) {
         viewModelScope.launch {
-            savingsGoalRepository.restoreGoalWithEntries(item.goal, item.entries)
-            _successMessage.value = "هدف پس‌انداز «${item.goal.title}» بازگردانده شد"
+            try {
+                savingsGoalRepository.restoreGoalWithEntries(item.goal, item.entries)
+                _successMessage.value = "هدف پس‌انداز «${item.goal.title}» بازگردانده شد"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _successMessage.value = e.message ?: "خطا در بازگردانی هدف پس‌انداز"
+            }
         }
     }
 

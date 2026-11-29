@@ -32,7 +32,7 @@ class AddSavingsGoalViewModel(
     private val _uiState = MutableStateFlow(AddSavingsGoalUiState(isEditing = editGoalId != null))
     val uiState: StateFlow<AddSavingsGoalUiState> = _uiState.asStateFlow()
     private var existingGoal: SavingsGoalEntity? = null
-    private var existingCurrentAmount: Long = 0L
+    private val isSaving = java.util.concurrent.atomic.AtomicBoolean(false)
 
     init {
         if (editGoalId != null) {
@@ -40,7 +40,6 @@ class AddSavingsGoalViewModel(
                 val loaded = savingsGoalRepository.getById(editGoalId).firstOrNull()
                 if (loaded != null) {
                     existingGoal = loaded.goal
-                    existingCurrentAmount = loaded.currentAmount
                     _uiState.update {
                         it.copy(
                             title = loaded.goal.title,
@@ -58,7 +57,7 @@ class AddSavingsGoalViewModel(
 
     fun setTitle(title: String) = _uiState.update { it.copy(title = title, errorMessage = null) }
     fun setTargetAmount(amount: Long) = _uiState.update { it.copy(targetAmount = amount, errorMessage = null) }
-    fun setInitialAmount(amount: Long) = _uiState.update { it.copy(initialAmount = amount) }
+    fun setInitialAmount(amount: Long) = _uiState.update { it.copy(initialAmount = amount, errorMessage = null) }
     fun setTargetDate(date: Long?) = _uiState.update { it.copy(targetDate = date) }
     fun setColor(color: Int) = _uiState.update { it.copy(selectedColor = color) }
     fun setNote(note: String) = _uiState.update { it.copy(note = note) }
@@ -73,33 +72,44 @@ class AddSavingsGoalViewModel(
             _uiState.update { it.copy(errorMessage = "مبلغ هدف باید بیشتر از صفر باشد") }
             return
         }
+        if (!state.isEditing && state.initialAmount < 0) {
+            _uiState.update { it.copy(errorMessage = "مبلغ پس‌انداز اولیه نمی‌تواند منفی باشد") }
+            return
+        }
+        if (!isSaving.compareAndSet(false, true)) return
 
         viewModelScope.launch {
-            val currentExisting = existingGoal
-            if (currentExisting != null) {
-                savingsGoalRepository.update(
-                    currentExisting.copy(
+            try {
+                val currentExisting = existingGoal
+                if (currentExisting != null) {
+                    savingsGoalRepository.update(
+                        currentExisting.copy(
+                            title = state.title.trim(),
+                            targetAmount = state.targetAmount,
+                            targetDate = state.targetDate,
+                            color = state.selectedColor,
+                            note = state.note.ifBlank { null }
+                        )
+                    )
+                } else {
+                    val goal = SavingsGoalEntity(
                         title = state.title.trim(),
                         targetAmount = state.targetAmount,
                         targetDate = state.targetDate,
                         color = state.selectedColor,
-                        isCompleted = existingCurrentAmount >= state.targetAmount,
+                        icon = "Savings",
                         note = state.note.ifBlank { null }
                     )
-                )
-            } else {
-                val goal = SavingsGoalEntity(
-                    title = state.title.trim(),
-                    targetAmount = state.targetAmount,
-                    targetDate = state.targetDate,
-                    color = state.selectedColor,
-                    icon = "Savings",
-                    isCompleted = state.initialAmount >= state.targetAmount,
-                    note = state.note.ifBlank { null }
-                )
-                savingsGoalRepository.insertGoal(goal, state.initialAmount)
+                    savingsGoalRepository.insertGoal(goal, state.initialAmount)
+                }
+                _uiState.update { it.copy(isSaved = true) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "خطا در ذخیره هدف پس‌انداز") }
+            } finally {
+                isSaving.set(false)
             }
-            _uiState.update { it.copy(isSaved = true) }
         }
     }
 

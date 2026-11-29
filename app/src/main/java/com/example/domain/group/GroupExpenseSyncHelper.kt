@@ -55,6 +55,7 @@ object GroupExpenseSyncHelper {
             if (database.savingsGoalDao().getEntriesByTransactionId(txId).isNotEmpty()) return false
             if (database.debtDao().getBySourceTransactionId(txId) != null) return false
             if (database.debtDao().getBySettlementTransactionId(txId) != null) return false
+            if (database.chequeDao().getByClearedTransactionId(txId) != null) return false
         }
         return true
     }

@@ -50,47 +50,67 @@ class FinancialReminderJobService : JobService() {
 
 object FinancialReminderChecker {
     private const val DAY_MS = 24L * 60L * 60L * 1000L
+    private val checkMutex = kotlinx.coroutines.sync.Mutex()
 
-    suspend fun checkAndNotify(context: Context) {
-        val appContext = context.applicationContext
-        val prefs = Preferences(appContext)
-        if (!prefs.isFinancialRemindersEnabled) return
+    suspend fun checkAndNotify(
+        context: Context,
+        databaseOverride: FinTrackDatabase? = null
+    ) {
+        if (!checkMutex.tryLock()) return
+        try {
+            val appContext = context.applicationContext
+            val prefs = Preferences(appContext)
+            if (!prefs.isFinancialRemindersEnabled) return
 
-        val daysBefore = prefs.reminderDaysBefore
-        val cutoff = System.currentTimeMillis() + (daysBefore * DAY_MS)
-        val dayStamp = LocalDate.now(ZoneId.systemDefault()).toString()
-        val alreadyNotified = prefs.getNotifiedReminderKeysForDay(dayStamp).toMutableSet()
+            val daysBefore = prefs.reminderDaysBefore
+            val cutoff = System.currentTimeMillis() + (daysBefore * DAY_MS)
+            val dayStamp = LocalDate.now(ZoneId.systemDefault()).toString()
+            val alreadyNotified = prefs.getNotifiedReminderKeysForDay(dayStamp).toMutableSet()
+            var keysUpdated = false
 
-        val db = FinTrackDatabase.getInstance(appContext)
+            val db = databaseOverride ?: FinTrackDatabase.getInstance(appContext)
 
-        val dueCheques = runCatching {
-            db.chequeDao().getDueBefore(cutoff).first()
-        }.getOrDefault(emptyList())
+            val dueCheques = runCatching {
+                db.chequeDao().getDueBefore(cutoff).first()
+            }.getOrDefault(emptyList())
 
-        val freshCheques = dueCheques.filter { cheque ->
-            val key = "cheque_${cheque.id}_${cheque.dueDate}"
-            key !in alreadyNotified
-        }
-        if (freshCheques.isNotEmpty()) {
-            ReminderNotificationHelper.showChequeReminders(appContext, freshCheques)
-            freshCheques.forEach { alreadyNotified.add("cheque_${it.id}_${it.dueDate}") }
-        }
+            val freshCheques = dueCheques.filter { cheque ->
+                val key = "cheque_${cheque.id}_${cheque.dueDate}"
+                key !in alreadyNotified
+            }
+            if (freshCheques.isNotEmpty() &&
+                ReminderNotificationHelper.showChequeReminders(appContext, freshCheques)
+            ) {
+                freshCheques.forEach { alreadyNotified.add("cheque_${it.id}_${it.dueDate}") }
+                keysUpdated = true
+            }
 
-        val dueRecurring = runCatching {
-            db.recurringDao().getDueBefore(cutoff).first()
-        }.getOrDefault(emptyList())
+            val dueRecurring = runCatching {
+                db.recurringDao().getDueBefore(cutoff).first()
+            }.getOrDefault(emptyList())
 
-        val freshRecurring = dueRecurring.filter { item ->
-            val key = "recurring_${item.recurring.id}_${item.recurring.nextDueDate}"
-            key !in alreadyNotified
-        }
-        if (freshRecurring.isNotEmpty()) {
-            ReminderNotificationHelper.showRecurringReminders(appContext, freshRecurring)
-            freshRecurring.forEach { alreadyNotified.add("recurring_${it.recurring.id}_${it.recurring.nextDueDate}") }
-        }
+            val freshRecurring = dueRecurring.filter { item ->
+                val rec = item.recurring
+                val isCompletedInstallment = rec.isInstallment &&
+                    rec.totalInstallments != null &&
+                    rec.paidInstallments >= rec.totalInstallments
+                val key = "recurring_${rec.id}_${rec.nextDueDate}"
+                rec.isActive && !isCompletedInstallment && key !in alreadyNotified
+            }
+            if (freshRecurring.isNotEmpty() &&
+                ReminderNotificationHelper.showRecurringReminders(appContext, freshRecurring)
+            ) {
+                freshRecurring.forEach {
+                    alreadyNotified.add("recurring_${it.recurring.id}_${it.recurring.nextDueDate}")
+                }
+                keysUpdated = true
+            }
 
-        if (freshCheques.isNotEmpty() || freshRecurring.isNotEmpty()) {
-            prefs.saveNotifiedReminderKeysForDay(dayStamp, alreadyNotified)
+            if (keysUpdated) {
+                prefs.saveNotifiedReminderKeysForDay(dayStamp, alreadyNotified)
+            }
+        } finally {
+            checkMutex.unlock()
         }
     }
 }

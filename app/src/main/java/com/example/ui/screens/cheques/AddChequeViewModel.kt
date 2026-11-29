@@ -40,6 +40,7 @@ class AddChequeViewModel(
     private val _uiState = MutableStateFlow(AddChequeUiState(isEditing = editChequeId != null))
     val uiState: StateFlow<AddChequeUiState> = _uiState.asStateFlow()
     private var existingCheque: ChequeEntity? = null
+    private val isSaving = java.util.concurrent.atomic.AtomicBoolean(false)
 
     init {
         viewModelScope.launch {
@@ -56,7 +57,8 @@ class AddChequeViewModel(
                         dueDate = loadedCheque.dueDate,
                         partyName = loadedCheque.partyName,
                         bankName = loadedCheque.bankName,
-                        selectedAccountId = loadedCheque.accountId ?: accountsList.firstOrNull()?.id,
+                        // Do not silently bind a cheque with no/deleted account to the first account
+                        selectedAccountId = loadedCheque.accountId,
                         note = loadedCheque.note.orEmpty(),
                         isEditing = true
                     )
@@ -94,38 +96,54 @@ class AddChequeViewModel(
             _uiState.update { it.copy(errorMessage = "لطفاً نام طرف حساب (در وجه یا صادرکننده) را وارد کنید") }
             return
         }
+        if (state.bankName.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "لطفاً نام بانک صادرکننده چک را وارد کنید") }
+            return
+        }
+        if (!isSaving.compareAndSet(false, true)) return
 
         viewModelScope.launch {
-            val currentExisting = existingCheque
-            if (currentExisting != null) {
-                chequeRepository.update(
-                    currentExisting.copy(
+            try {
+                val currentExisting = existingCheque
+                if (currentExisting != null) {
+                    val safeIssueDate = currentExisting.issueDate?.let { minOf(it, state.dueDate) }
+                    chequeRepository.update(
+                        currentExisting.copy(
+                            sayadNumber = state.sayadNumber.trim(),
+                            type = state.type,
+                            amount = state.amount,
+                            dueDate = state.dueDate,
+                            issueDate = safeIssueDate,
+                            partyName = state.partyName.trim(),
+                            bankName = state.bankName.trim(),
+                            accountId = state.selectedAccountId,
+                            note = state.note.ifBlank { null }
+                        )
+                    )
+                } else {
+                    val now = System.currentTimeMillis()
+                    val cheque = ChequeEntity(
                         sayadNumber = state.sayadNumber.trim(),
                         type = state.type,
                         amount = state.amount,
                         dueDate = state.dueDate,
+                        issueDate = minOf(now, state.dueDate),
                         partyName = state.partyName.trim(),
                         bankName = state.bankName.trim(),
                         accountId = state.selectedAccountId,
+                        status = ChequeStatus.PENDING,
                         note = state.note.ifBlank { null }
                     )
-                )
-            } else {
-                val cheque = ChequeEntity(
-                    sayadNumber = state.sayadNumber.trim(),
-                    type = state.type,
-                    amount = state.amount,
-                    dueDate = state.dueDate,
-                    issueDate = System.currentTimeMillis(),
-                    partyName = state.partyName.trim(),
-                    bankName = state.bankName.trim(),
-                    accountId = state.selectedAccountId,
-                    status = ChequeStatus.PENDING,
-                    note = state.note.ifBlank { null }
-                )
-                chequeRepository.insert(cheque)
+                    chequeRepository.insert(cheque)
+                }
+                _uiState.update { it.copy(isSaved = true) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "خطا در ذخیره اطلاعات چک") }
+            } finally {
+                isSaving.set(false)
             }
-            _uiState.update { it.copy(isSaved = true) }
         }
     }
 

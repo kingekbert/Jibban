@@ -58,5 +58,6 @@ data class RecurringTransactionEntity(
     val paidInstallments: Int = 0,
     val isActive: Boolean = true,
     val note: String? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val anchorDay: Int? = null
 )

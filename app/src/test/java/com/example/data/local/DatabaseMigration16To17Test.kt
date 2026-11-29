@@ -110,9 +110,9 @@ class DatabaseMigration16To17Test {
         v16Db.execSQL("INSERT INTO group_expense_shares (id, groupExpenseId, personName, amount, isSettled, settledTransactionId) VALUES (7, 5, 'علی', 300000, 1, 11)")
         openHelper.close()
 
-        // 2. Open with Room v17 + MIGRATION_16_17 (strict TableInfo validation runs here!)
+        // 2. Open with Room v18 + MIGRATION_16_17 -> MIGRATION_17_18 (strict TableInfo validation runs here!)
         val migratedDb = Room.databaseBuilder(context, FinTrackDatabase::class.java, dbName)
-            .addMigrations(FinTrackDatabase.MIGRATION_16_17)
+            .addMigrations(FinTrackDatabase.MIGRATION_16_17, FinTrackDatabase.MIGRATION_17_18)
             .allowMainThreadQueries()
             .build()
 
@@ -162,7 +162,7 @@ class DatabaseMigration16To17Test {
             // 4. Legacy v16-style JSON without `settlementTransactionOwned` must validate and default to false
             val legacyStyleJson = v17Json
                 .replace("\"settlementTransactionOwned\": true", "")
-                .replace("\"databaseSchemaVersion\": 17", "\"databaseSchemaVersion\": 16")
+                .replace("\"databaseSchemaVersion\": ${FinTrackDatabase.DATABASE_VERSION}", "\"databaseSchemaVersion\": 16")
                 .replace(",\n      \n", "\n")
                 .replace(",\r\n      \r\n", "\r\n")
             // Clean trailing comma before } if present

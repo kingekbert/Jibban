@@ -201,9 +201,19 @@ private class RoomBackupStorageAdapter(
             backupData.cheques?.forEach { database.chequeDao().insert(it) }
             backupData.recurring_transactions?.forEach { database.recurringDao().insert(it) }
 
-            // 6. Insert savings goals before their entries (entries depend on goals & transactions)
+            // 6. Insert savings goals before their entries (entries depend on goals & transactions),
+            //    and derive completion status consistently from actual entries.
             backupData.savings_goals?.forEach { database.savingsGoalDao().insert(it) }
             backupData.savings_goal_entries?.forEach { database.savingsGoalDao().insertEntry(it) }
+            backupData.savings_goals?.forEach { goal ->
+                if (goal.id > 0L) {
+                    val net = database.savingsGoalDao().getNetAmountForGoal(goal.id)
+                    val completed = goal.targetAmount > 0L && net >= goal.targetAmount
+                    if (goal.isCompleted != completed) {
+                        database.savingsGoalDao().updateCompletedStatus(goal.id, completed)
+                    }
+                }
+            }
 
             // 7. Insert group expenses (depend on transactions) before shares (depend on group_expenses & transactions)
             backupData.group_expenses?.forEach { database.groupExpenseDao().insertGroupExpense(it) }
@@ -513,14 +523,30 @@ class BackupManager internal constructor(
             }
         }
 
-        // Cheques
+        // Cheques + FK checks to accounts & clearedTransactionId + uniqueness
         backupData.cheques?.let { cheques ->
+            val seenClearedTxIds = mutableSetOf<Long>()
             for (cheque in cheques) {
                 if (isNullRef(cheque) || isNullRef(cheque.type) || isNullRef(cheque.status) ||
-                    isNullRef(cheque.sayadNumber) || isNullRef(cheque.partyName) || isNullRef(cheque.bankName) ||
-                    cheque.amount < 0L || cheque.dueDate <= 0L || cheque.id < 0L
+                    isNullOrBlankRef(cheque.sayadNumber) || isNullOrBlankRef(cheque.partyName) ||
+                    isNullOrBlankRef(cheque.bankName) || cheque.amount <= 0L || cheque.dueDate <= 0L || cheque.id < 0L
                 ) {
                     return "اطلاعات یکی از چک‌ها در فایل پشتیبان نامعتبر است."
+                }
+                if (cheque.accountId != null && cheque.accountId !in accountIds) {
+                    return "ارجاع نامعتبر به حساب در یکی از چک‌ها یافت شد."
+                }
+                val clearedTxId = cheque.clearedTransactionId
+                if (clearedTxId != null) {
+                    if (cheque.status != com.example.data.local.entity.ChequeStatus.CLEARED) {
+                        return "وضعیت چک و تراکنش تسویه آن در فایل پشتیبان ناسازگار است."
+                    }
+                    if (clearedTxId !in transactionIds) {
+                        return "ارجاع نامعتبر به تراکنش تسویه در یکی از چک‌ها یافت شد."
+                    }
+                    if (!seenClearedTxIds.add(clearedTxId)) {
+                        return "ارجاع تکراری به تراکنش تسویه در جدول چک‌ها یافت شد."
+                    }
                 }
             }
         }
@@ -528,7 +554,9 @@ class BackupManager internal constructor(
         // Recurring Transactions + FK checks to accounts & categories
         backupData.recurring_transactions?.let { recurringList ->
             for (rec in recurringList) {
-                if (isNullRef(rec) || isNullOrBlankRef(rec.title) || isNullRef(rec.type) || isNullRef(rec.period) || rec.amount < 0L || rec.id < 0L) {
+                if (isNullRef(rec) || isNullOrBlankRef(rec.title) || isNullRef(rec.type) || isNullRef(rec.period) ||
+                    rec.amount <= 0L || rec.nextDueDate <= 0L || rec.paidInstallments < 0 || rec.id < 0L
+                ) {
                     return "اطلاعات یکی از تراکنش‌های دوره‌ای در فایل پشتیبان نامعتبر است."
                 }
                 if (rec.accountId !in accountIds) {
@@ -537,17 +565,29 @@ class BackupManager internal constructor(
                 if (rec.toAccountId != null && rec.toAccountId !in accountIds) {
                     return "ارجاع نامعتبر به حساب مقصد در یکی از تراکنش‌های دوره‌ای یافت شد."
                 }
+                if (rec.type == com.example.data.local.entity.TransactionType.TRANSFER &&
+                    rec.toAccountId != null && rec.toAccountId == rec.accountId
+                ) {
+                    return "حساب مبدأ و مقصد در یکی از انتقال‌های دوره‌ای فایل پشتیبان یکسان است."
+                }
                 if (rec.categoryId != null && rec.categoryId !in categoryIds) {
                     return "ارجاع نامعتبر به دسته‌بندی در یکی از تراکنش‌های دوره‌ای یافت شد."
+                }
+                if (rec.isInstallment && rec.totalInstallments != null && rec.totalInstallments <= 0) {
+                    return "تعداد کل اقساط در یکی از موارد دوره‌ای فایل پشتیبان نامعتبر است."
+                }
+                if (rec.anchorDay != null && rec.anchorDay !in 1..31) {
+                    return "روز مبنای تکرار در یکی از موارد دوره‌ای فایل پشتیبان نامعتبر است."
                 }
             }
         }
 
-        // Savings Goals & Entries + FK checks to goals & transactions
+        // Savings Goals & Entries + FK checks to goals & transactions + non-negative net balance check
         val savingsGoalIds = mutableSetOf<Long>()
+        val goalNetBalances = mutableMapOf<Long, Long>()
         backupData.savings_goals?.let { goals ->
             for (goal in goals) {
-                if (isNullRef(goal) || isNullOrBlankRef(goal.title) || isNullRef(goal.icon) || goal.targetAmount < 0L || goal.id < 0L) {
+                if (isNullRef(goal) || isNullOrBlankRef(goal.title) || isNullRef(goal.icon) || goal.targetAmount <= 0L || goal.id < 0L) {
                     return "اطلاعات یکی از اهداف پس‌انداز در فایل پشتیبان نامعتبر است."
                 }
                 if (goal.id > 0L && !savingsGoalIds.add(goal.id)) {
@@ -557,7 +597,7 @@ class BackupManager internal constructor(
         }
         backupData.savings_goal_entries?.let { entries ->
             for (entry in entries) {
-                if (isNullRef(entry) || isNullRef(entry.type) || entry.amount < 0L || entry.id < 0L) {
+                if (isNullRef(entry) || isNullRef(entry.type) || entry.amount <= 0L || entry.id < 0L) {
                     return "اطلاعات یکی از واریز/برداشت‌های پس‌انداز در فایل پشتیبان نامعتبر است."
                 }
                 if (entry.goalId !in savingsGoalIds) {
@@ -566,7 +606,16 @@ class BackupManager internal constructor(
                 if (entry.transactionId != null && entry.transactionId !in transactionIds) {
                     return "ارجاع نامعتبر به تراکنش در رکورد پس‌انداز یافت شد."
                 }
+                val delta = if (entry.type == com.example.data.local.entity.SavingsEntryType.DEPOSIT) {
+                    entry.amount
+                } else {
+                    -entry.amount
+                }
+                goalNetBalances[entry.goalId] = (goalNetBalances[entry.goalId] ?: 0L) + delta
             }
+        }
+        if (goalNetBalances.values.any { it < 0L }) {
+            return "مجموع برداشت‌های یکی از اهداف پس‌انداز در فایل پشتیبان از مجموع واریزهای آن بیشتر است."
         }
 
         // Group Expenses & Shares + FK checks to transactions & group_expenses

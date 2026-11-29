@@ -18,7 +18,7 @@ data class SavingsGoalWithDetails(
     val currentAmount: Long
         get() = entries.sumOf {
             if (it.type == SavingsEntryType.DEPOSIT) it.amount else -it.amount
-        }.coerceAtLeast(0L)
+        }
 
     val isCompleted: Boolean
         get() = goal.targetAmount > 0 && currentAmount >= goal.targetAmount

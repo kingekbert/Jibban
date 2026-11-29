@@ -42,6 +42,7 @@ enum class TransactionType {
         Index("toAccountId"),
         Index("categoryId"),
         Index("recurringId"),
+        Index(value = ["recurringId", "executedForDate"], unique = true),
         Index("smsHash"),
         Index("linkedTransferId")
     ]

@@ -1,6 +1,9 @@
 package com.example.domain.transaction
 
 import com.example.data.local.FinTrackDatabase
+import com.example.data.local.entity.ChequeEntity
+import com.example.data.local.entity.ChequeStatus
+import com.example.data.local.entity.ChequeType
 import com.example.data.local.entity.DebtEntity
 import com.example.data.local.entity.GroupExpenseEntity
 import com.example.data.local.entity.GroupExpenseShareEntity
@@ -30,7 +33,8 @@ data class DeletedTransactionSnapshot(
     val unsettledGroupShareIds: List<Long> = emptyList(),
     val unsettledGroupShares: List<GroupExpenseShareEntity> = emptyList(),
     val deletedAutoDebt: DebtEntity? = null,
-    val unsettledDebtSnapshot: DebtEntity? = null
+    val unsettledDebtSnapshot: DebtEntity? = null,
+    val revertedClearedCheque: ChequeEntity? = null
 )
 
 /**
@@ -169,7 +173,7 @@ internal object TransactionDependencyHelper {
             }
         }
 
-        // 4. Sync linked savings goal entries and recompute goal completion
+        // 4. Sync linked savings goal entries, guard against negative net balance, and recompute completion
         val savingsDao = db.savingsGoalDao()
         val linkedEntries = savingsDao.getEntriesByTransactionId(updated.id)
         if (linkedEntries.isNotEmpty()) {
@@ -192,11 +196,38 @@ internal object TransactionDependencyHelper {
                     )
                 }
             }
+            for (goalId in affectedGoalIds) {
+                val netAfterEdit = savingsDao.getNetAmountForGoal(goalId)
+                if (netAfterEdit < 0L) {
+                    throw FinancialValidationException(
+                        "تغییر این تراکنش باعث منفی شدن موجودی هدف پس‌انداز می‌شود؛ ابتدا برداشت‌های مرتبط را اصلاح کنید"
+                    )
+                }
+            }
             recomputeSavingsGoalsCompletion(affectedGoalIds, db)
         }
 
         // 5. Reconcile auto-generated debt (sourceTransactionId) and debt settlement (settlementTransactionId)
         DebtSyncPolicy.syncDebtsOnTransactionUpdate(updated = updated, db = db)
+
+        // 6. Protect & synchronize any cleared cheque backed by this transaction
+        val chequeDao = db.chequeDao()
+        val linkedCheque = chequeDao.getByClearedTransactionId(updated.id)
+        if (linkedCheque != null) {
+            val expectedType = if (linkedCheque.type == ChequeType.PAYABLE) {
+                TransactionType.EXPENSE
+            } else {
+                TransactionType.INCOME
+            }
+            if (updated.type != expectedType || updated.amount != linkedCheque.amount) {
+                throw FinancialValidationException(
+                    "این تراکنش مربوط به تسویه چک صیادی است؛ برای تغییر مبلغ یا نوع آن ابتدا وضعیت چک را به در انتظار برگردانید"
+                )
+            }
+            if (updated.accountId != linkedCheque.accountId) {
+                chequeDao.update(linkedCheque.copy(accountId = updated.accountId))
+            }
+        }
     }
 
     private suspend fun syncCompanionFeesOnTransferUpdate(
@@ -307,7 +338,19 @@ internal object TransactionDependencyHelper {
         val linkedSavingsEntries = savingsDao.getEntriesByTransactionId(existing.id)
         val affectedGoalIds = linkedSavingsEntries.map { it.goalId }.distinct()
 
-        // 7. Capture & delete companion transfer fee(s)
+        // 7. Capture & revert any cleared cheque backed by this transaction so cheque status stays honest
+        val chequeDao = db.chequeDao()
+        val linkedClearedCheque = chequeDao.getByClearedTransactionId(existing.id)
+        if (linkedClearedCheque != null) {
+            chequeDao.updateClearState(
+                id = linkedClearedCheque.id,
+                status = ChequeStatus.PENDING,
+                clearedDate = null,
+                clearedTransactionId = null
+            )
+        }
+
+        // 8. Capture & delete companion transfer fee(s)
         val companionFees = if (existing.type == TransactionType.TRANSFER) {
             resolveCompanionFees(existing, db)
         } else {
@@ -317,10 +360,19 @@ internal object TransactionDependencyHelper {
             txDao.delete(fee)
         }
 
-        // 8. Delete the main transaction (FK CASCADE removes group_expenses, shares, savings entries)
+        // 9. Delete the main transaction (FK CASCADE removes group_expenses, shares, savings entries)
         txDao.delete(existing)
 
-        // 9. Recompute savings goal completion status after entry removal
+        // 10. Guard against deleting a deposit tx when withdrawals exceed remaining deposits,
+        //     then recompute savings goal completion status
+        for (goalId in affectedGoalIds) {
+            val remainingNet = savingsDao.getNetAmountForGoal(goalId)
+            if (remainingNet < 0L) {
+                throw FinancialValidationException(
+                    "حذف این تراکنش باعث منفی شدن موجودی هدف پس‌انداز می‌شود؛ ابتدا برداشت‌های مرتبط را حذف کنید"
+                )
+            }
+        }
         recomputeSavingsGoalsCompletion(affectedGoalIds, db)
 
         return DeletedTransactionSnapshot(
@@ -332,7 +384,8 @@ internal object TransactionDependencyHelper {
             unsettledGroupShareIds = unsettledGroupShareIds,
             unsettledGroupShares = settledShares,
             deletedAutoDebt = linkedAutoDebt,
-            unsettledDebtSnapshot = settledDebt
+            unsettledDebtSnapshot = settledDebt,
+            revertedClearedCheque = linkedClearedCheque
         )
     }
 
@@ -584,6 +637,25 @@ internal object TransactionDependencyHelper {
             }
         }
 
+        // 10. Restore cleared cheque state if the deleted transaction was a cheque clearing transaction
+        val prevClearedCheque = snapshot.revertedClearedCheque
+        if (prevClearedCheque != null) {
+            val chequeDao = db.chequeDao()
+            val currentCheque = chequeDao.getByIdSync(prevClearedCheque.id)
+            if (currentCheque != null &&
+                currentCheque.status != ChequeStatus.CLEARED &&
+                currentCheque.clearedTransactionId == null &&
+                chequeDao.getByClearedTransactionId(restoredTxId) == null
+            ) {
+                chequeDao.updateClearState(
+                    id = currentCheque.id,
+                    status = ChequeStatus.CLEARED,
+                    clearedDate = prevClearedCheque.clearedDate ?: System.currentTimeMillis(),
+                    clearedTransactionId = restoredTxId
+                )
+            }
+        }
+
         return restoredTxId
     }
 
@@ -594,7 +666,7 @@ internal object TransactionDependencyHelper {
         val savingsDao = db.savingsGoalDao()
         for (goalId in goalIds) {
             val goal = savingsDao.getGoalByIdSync(goalId) ?: continue
-            val netSaved = savingsDao.getNetAmountForGoal(goalId).coerceAtLeast(0L)
+            val netSaved = savingsDao.getNetAmountForGoal(goalId)
             val isCompleted = goal.targetAmount > 0L && netSaved >= goal.targetAmount
             if (goal.isCompleted != isCompleted) {
                 savingsDao.updateCompletedStatus(goalId, isCompleted)

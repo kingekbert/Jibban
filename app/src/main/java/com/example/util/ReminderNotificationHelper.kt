@@ -63,8 +63,8 @@ object ReminderNotificationHelper {
         return PendingIntent.getActivity(context, requestCode, intent, flags)
     }
 
-    fun showChequeReminders(context: Context, dueCheques: List<ChequeEntity>) {
-        if (dueCheques.isEmpty() || !hasNotificationPermission(context)) return
+    fun showChequeReminders(context: Context, dueCheques: List<ChequeEntity>): Boolean {
+        if (dueCheques.isEmpty() || !hasNotificationPermission(context)) return false
         ensureChannel(context)
 
         val count = dueCheques.size
@@ -97,11 +97,11 @@ object ReminderNotificationHelper {
             .setContentIntent(buildRoutePendingIntent(context, "cheques", CHEQUE_NOTIFICATION_ID))
             .build()
 
-        notifySafely(context, CHEQUE_NOTIFICATION_ID, notification)
+        return notifySafely(context, CHEQUE_NOTIFICATION_ID, notification)
     }
 
-    fun showRecurringReminders(context: Context, dueItems: List<RecurringWithDetails>) {
-        if (dueItems.isEmpty() || !hasNotificationPermission(context)) return
+    fun showRecurringReminders(context: Context, dueItems: List<RecurringWithDetails>): Boolean {
+        if (dueItems.isEmpty() || !hasNotificationPermission(context)) return false
         ensureChannel(context)
 
         val count = dueItems.size
@@ -132,26 +132,28 @@ object ReminderNotificationHelper {
             .setContentIntent(buildRoutePendingIntent(context, "recurring", RECURRING_NOTIFICATION_ID))
             .build()
 
-        notifySafely(context, RECURRING_NOTIFICATION_ID, notification)
+        return notifySafely(context, RECURRING_NOTIFICATION_ID, notification)
     }
 
     private fun notifySafely(
         context: Context,
         notificationId: Int,
         notification: android.app.Notification
-    ) {
+    ): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            return
+            return false
         }
-        try {
+        return try {
             NotificationManagerCompat.from(context).notify(notificationId, notification)
+            true
         } catch (_: SecurityException) {
             // Permission may have been revoked between check and notify
+            false
         }
     }
 }

@@ -47,6 +47,7 @@ class AddRecurringTransactionViewModel(
     private val _uiState = MutableStateFlow(AddRecurringUiState(isEditing = editRecurringId != null))
     val uiState: StateFlow<AddRecurringUiState> = _uiState.asStateFlow()
     private var existingRecurring: RecurringTransactionEntity? = null
+    private val isSaving = java.util.concurrent.atomic.AtomicBoolean(false)
 
     init {
         viewModelScope.launch {
@@ -61,7 +62,8 @@ class AddRecurringTransactionViewModel(
                         type = loaded.type,
                         amount = loaded.amount,
                         selectedAccountId = loaded.accountId,
-                        selectedToAccountId = loaded.toAccountId ?: accountsList.firstOrNull { it.id != loaded.accountId }?.id,
+                        // Never silently substitute a missing/deleted destination account with the first other account
+                        selectedToAccountId = loaded.toAccountId,
                         selectedCategoryId = loaded.categoryId,
                         period = loaded.period,
                         nextDueDate = loaded.nextDueDate,
@@ -154,13 +156,46 @@ class AddRecurringTransactionViewModel(
                 return
             }
         }
-        val totalInst = if (state.isInstallment) state.totalInstallments.toIntOrNull() ?: 12 else null
+        val totalInst = if (state.isInstallment) {
+            val parsed = state.totalInstallments.trim().toIntOrNull()
+            if (parsed == null || parsed <= 0) {
+                _uiState.update { it.copy(errorMessage = "تعداد کل اقساط باید یک عدد صحیح بزرگتر از صفر باشد") }
+                return
+            }
+            val paidSoFar = existingRecurring?.paidInstallments ?: 0
+            if (parsed < paidSoFar) {
+                _uiState.update { it.copy(errorMessage = "تعداد کل اقساط نمی‌تواند کمتر از اقساط پرداخت‌شده ($paidSoFar) باشد") }
+                return
+            }
+            parsed
+        } else {
+            null
+        }
+        if (!isSaving.compareAndSet(false, true)) return
 
         viewModelScope.launch {
-            val currentExisting = existingRecurring
-            if (currentExisting != null) {
-                recurringRepository.update(
-                    currentExisting.copy(
+            try {
+                val currentExisting = existingRecurring
+                val anchorDay = com.example.util.JalaliDate.fromTimestamp(state.nextDueDate).day
+                if (currentExisting != null) {
+                    recurringRepository.update(
+                        currentExisting.copy(
+                            title = state.title.trim(),
+                            type = state.type,
+                            amount = state.amount,
+                            accountId = state.selectedAccountId,
+                            toAccountId = if (state.type == TransactionType.TRANSFER) state.selectedToAccountId else null,
+                            categoryId = if (state.type != TransactionType.TRANSFER) state.selectedCategoryId else null,
+                            period = state.period,
+                            nextDueDate = state.nextDueDate,
+                            isInstallment = state.isInstallment,
+                            totalInstallments = totalInst,
+                            note = state.note.ifBlank { null },
+                            anchorDay = if (state.nextDueDate != currentExisting.nextDueDate) anchorDay else currentExisting.anchorDay
+                        )
+                    )
+                } else {
+                    val entity = RecurringTransactionEntity(
                         title = state.title.trim(),
                         type = state.type,
                         amount = state.amount,
@@ -168,32 +203,25 @@ class AddRecurringTransactionViewModel(
                         toAccountId = if (state.type == TransactionType.TRANSFER) state.selectedToAccountId else null,
                         categoryId = if (state.type != TransactionType.TRANSFER) state.selectedCategoryId else null,
                         period = state.period,
+                        startDate = state.nextDueDate,
                         nextDueDate = state.nextDueDate,
                         isInstallment = state.isInstallment,
                         totalInstallments = totalInst,
-                        note = state.note.ifBlank { null }
+                        paidInstallments = 0,
+                        isActive = true,
+                        note = state.note.ifBlank { null },
+                        anchorDay = anchorDay
                     )
-                )
-            } else {
-                val entity = RecurringTransactionEntity(
-                    title = state.title.trim(),
-                    type = state.type,
-                    amount = state.amount,
-                    accountId = state.selectedAccountId,
-                    toAccountId = if (state.type == TransactionType.TRANSFER) state.selectedToAccountId else null,
-                    categoryId = if (state.type != TransactionType.TRANSFER) state.selectedCategoryId else null,
-                    period = state.period,
-                    startDate = System.currentTimeMillis(),
-                    nextDueDate = state.nextDueDate,
-                    isInstallment = state.isInstallment,
-                    totalInstallments = totalInst,
-                    paidInstallments = 0,
-                    isActive = true,
-                    note = state.note.ifBlank { null }
-                )
-                recurringRepository.insert(entity)
+                    recurringRepository.insert(entity)
+                }
+                _uiState.update { it.copy(isSaved = true) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "خطا در ذخیره تراکنش دوره‌ای") }
+            } finally {
+                isSaving.set(false)
             }
-            _uiState.update { it.copy(isSaved = true) }
         }
     }
 

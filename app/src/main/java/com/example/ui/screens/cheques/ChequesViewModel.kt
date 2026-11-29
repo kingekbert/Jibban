@@ -86,7 +86,10 @@ class ChequesViewModel(
         _activeTab.value = tab
     }
 
+    private val isClearing = java.util.concurrent.atomic.AtomicBoolean(false)
+
     fun clearChequeWithAccount(cheque: ChequeEntity, accountId: Long) {
+        if (!isClearing.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
                 chequeRepository.clearChequeAndRegisterTransaction(cheque.id, accountId, transactionRepository)
@@ -96,27 +99,51 @@ class ChequesViewModel(
                 throw e
             } catch (e: Exception) {
                 _successMessage.value = e.message ?: "خطا در ثبت تراکنش چک"
+            } finally {
+                isClearing.set(false)
             }
         }
     }
 
     fun updateStatus(cheque: ChequeEntity, status: ChequeStatus) {
         viewModelScope.launch {
-            chequeRepository.updateStatus(cheque.id, status)
-            _successMessage.value = "وضعیت چک به «${status.title}» تغییر یافت"
+            try {
+                chequeRepository.updateStatus(cheque.id, status)
+                _successMessage.value = if (cheque.status == ChequeStatus.CLEARED) {
+                    "وضعیت چک به «${status.title}» تغییر یافت و تراکنش تسویه مرتبط برگشت داده شد"
+                } else {
+                    "وضعیت چک به «${status.title}» تغییر یافت"
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _successMessage.value = e.message ?: "خطا در تغییر وضعیت چک"
+            }
         }
     }
 
     fun delete(cheque: ChequeEntity) {
         viewModelScope.launch {
-            chequeRepository.delete(cheque)
+            try {
+                chequeRepository.delete(cheque)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _successMessage.value = e.message ?: "خطا در حذف چک"
+            }
         }
     }
 
     fun restore(cheque: ChequeEntity) {
         viewModelScope.launch {
-            chequeRepository.insert(cheque)
-            _successMessage.value = "چک با موفقیت بازگردانده شد"
+            try {
+                chequeRepository.restore(cheque)
+                _successMessage.value = "چک با موفقیت بازگردانده شد"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _successMessage.value = e.message ?: "خطا در بازگردانی چک"
+            }
         }
     }
 

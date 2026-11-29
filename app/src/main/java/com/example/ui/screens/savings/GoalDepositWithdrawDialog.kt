@@ -133,7 +133,7 @@ fun GoalDepositWithdrawDialog(
                         errorMessage = "مبلغ باید بیشتر از صفر باشد"
                         return@Button
                     }
-                    if (!isDeposit && currentAmount > 0 && amount > currentAmount) {
+                    if (!isDeposit && amount > currentAmount) {
                         errorMessage = "موجودی این پس‌انداز کافی نیست"
                         return@Button
                     }

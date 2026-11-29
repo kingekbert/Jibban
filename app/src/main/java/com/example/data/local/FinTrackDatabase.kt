@@ -49,7 +49,7 @@ abstract class FinTrackDatabase : RoomDatabase() {
     abstract fun accountBalanceAdjustmentDao(): com.example.data.local.dao.AccountBalanceAdjustmentDao
 
     companion object {
-        const val DATABASE_VERSION = 17
+        const val DATABASE_VERSION = 18
 
         @Volatile
         private var INSTANCE: FinTrackDatabase? = null
@@ -377,6 +377,84 @@ abstract class FinTrackDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_17_18 = object : androidx.room.migration.Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 1. Safely clear duplicate executedForDate markers on legacy transactions (without deleting any user data)
+                //    before creating the DB-level composite unique index on (recurringId, executedForDate).
+                db.execSQL(
+                    """
+                    UPDATE `transactions`
+                    SET `executedForDate` = NULL
+                    WHERE `recurringId` IS NOT NULL
+                      AND `executedForDate` IS NOT NULL
+                      AND `id` NOT IN (
+                          SELECT MIN(`id`)
+                          FROM `transactions`
+                          WHERE `recurringId` IS NOT NULL AND `executedForDate` IS NOT NULL
+                          GROUP BY `recurringId`, `executedForDate`
+                      )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_transactions_recurringId_executedForDate` " +
+                        "ON `transactions` (`recurringId`, `executedForDate`)"
+                )
+
+                // 2. Add anchorDay column to recurring_transactions for drift-free Jalali month-end/leap-year recurrence
+                db.execSQL(
+                    "ALTER TABLE `recurring_transactions` ADD COLUMN `anchorDay` INTEGER DEFAULT NULL"
+                )
+
+                // 3. Recreate cheques table with explicit clearedTransactionId and foreign keys to accounts & transactions,
+                //    preserving all existing cheques and nullifying any dangling legacy accountId references.
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `cheques_new` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `sayadNumber` TEXT NOT NULL,
+                        `type` TEXT NOT NULL,
+                        `amount` INTEGER NOT NULL,
+                        `dueDate` INTEGER NOT NULL,
+                        `issueDate` INTEGER,
+                        `partyName` TEXT NOT NULL,
+                        `bankName` TEXT NOT NULL,
+                        `accountId` INTEGER,
+                        `status` TEXT NOT NULL,
+                        `note` TEXT,
+                        `clearedDate` INTEGER,
+                        `createdAt` INTEGER NOT NULL,
+                        `clearedTransactionId` INTEGER,
+                        FOREIGN KEY(`accountId`) REFERENCES `accounts`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL,
+                        FOREIGN KEY(`clearedTransactionId`) REFERENCES `transactions`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `cheques_new` (
+                        `id`, `sayadNumber`, `type`, `amount`, `dueDate`, `issueDate`,
+                        `partyName`, `bankName`, `accountId`, `status`, `note`,
+                        `clearedDate`, `createdAt`, `clearedTransactionId`
+                    )
+                    SELECT
+                        `id`, `sayadNumber`, `type`, `amount`, `dueDate`, `issueDate`,
+                        `partyName`, `bankName`,
+                        CASE
+                            WHEN `accountId` IS NOT NULL AND EXISTS (SELECT 1 FROM `accounts` WHERE `accounts`.`id` = `cheques`.`accountId`)
+                            THEN `accountId`
+                            ELSE NULL
+                        END,
+                        `status`, `note`, `clearedDate`, `createdAt`, NULL
+                    FROM `cheques`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `cheques`")
+                db.execSQL("ALTER TABLE `cheques_new` RENAME TO `cheques`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_cheques_accountId` ON `cheques` (`accountId`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_cheques_clearedTransactionId` ON `cheques` (`clearedTransactionId`)")
+            }
+        }
+
         fun getInstance(context: Context): FinTrackDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -397,7 +475,8 @@ abstract class FinTrackDatabase : RoomDatabase() {
                     MIGRATION_13_14,
                     MIGRATION_14_15,
                     MIGRATION_15_16,
-                    MIGRATION_16_17
+                    MIGRATION_16_17,
+                    MIGRATION_17_18
                 )
                 .build()
                 INSTANCE = instance
