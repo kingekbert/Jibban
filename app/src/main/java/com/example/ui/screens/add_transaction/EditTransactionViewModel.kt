@@ -90,13 +90,19 @@ class EditTransactionViewModel(
                 hadInitialGroupExpense = existingGroup != null
                 val groupEnabled = existingGroup != null && tx.type == TransactionType.EXPENSE
                 val groupMode = existingGroup?.groupExpense?.shareMode ?: GroupExpenseShareMode.EQUAL
-                val groupShares = existingGroup?.shares?.map { share ->
-                    GroupShareInput(
-                        id = "share_${share.id}",
-                        name = share.personName,
-                        amount = share.amount
-                    )
-                } ?: emptyList()
+                // Aggregate shares per participant so partial settlements (split rows in DB)
+                // load cleanly as a single editable total without triggering duplicate-name errors.
+                val groupShares = existingGroup?.shares
+                    ?.groupBy { it.personName.trim().lowercase() }
+                    ?.values
+                    ?.map { personRows ->
+                        val first = personRows.first()
+                        GroupShareInput(
+                            id = "share_${first.id}",
+                            name = first.personName.trim(),
+                            amount = personRows.sumOf { it.amount }
+                        )
+                    } ?: emptyList()
 
                 _uiState.value = EditTransactionUiState(
                     transactionId = tx.id,
@@ -303,12 +309,9 @@ class EditTransactionViewModel(
 
     private fun recalculateEqualShares(shares: List<GroupShareInput>, totalAmount: Long): List<GroupShareInput> {
         if (shares.isEmpty()) return shares
-        val count = shares.size + 1
-        val baseShare = totalAmount / count
-        val remainder = totalAmount % count
+        val equalAmounts = TransactionValidator.calculateEqualShareAmounts(shares.size, totalAmount)
         return shares.mapIndexed { index, item ->
-            val shareAmount = if (index == 0) baseShare + remainder else baseShare
-            item.copy(amount = shareAmount)
+            item.copy(amount = equalAmounts[index])
         }
     }
 
@@ -493,6 +496,10 @@ class EditTransactionViewModel(
             }
             if (state.groupShares.any { it.name.isBlank() }) {
                 return "نام تمام افراد در هزینه مشترک باید مشخص باشد"
+            }
+            val uniqueNames = state.groupShares.map { it.name.trim().lowercase() }.distinct()
+            if (uniqueNames.size != state.groupShares.size) {
+                return "نام شرکت‌کنندگان در هزینه مشترک نمی‌تواند تکراری باشد"
             }
             if (state.groupShareMode == GroupExpenseShareMode.CUSTOM) {
                 if (state.groupShares.any { it.amount < 0L }) {

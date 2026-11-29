@@ -13,6 +13,7 @@ import com.example.data.repository.AccountRepository
 import com.example.data.repository.CategoryRepository
 import com.example.data.repository.GroupExpenseRepository
 import com.example.util.AmountFormatter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class SettleMode {
     WITH_TRANSACTION,    // ① تسویه با تراکنش واریز
@@ -91,6 +93,7 @@ class GroupExpensesViewModel(
     private val _searchQuery = MutableStateFlow("")
     private val _dialogState = MutableStateFlow(DialogState())
     private val _userMessage = MutableStateFlow<String?>(null)
+    private val isActionGuard = AtomicBoolean(false)
 
     private data class FilterState(
         val onlyUnsettled: Boolean,
@@ -151,14 +154,15 @@ class GroupExpensesViewModel(
 
         val normalizedQuery = query.trim()
 
-        // Build person summaries: group open dongs by personName, sorted by debt descending
+        // Build person summaries: group open dongs by normalized personName, sorted by debt descending
         val personSummaries = allSharesWithExpense
             .filter { !it.isSettled }
-            .groupBy { it.shareEntity.personName }
-            .map { (personName, dongs) ->
+            .groupBy { it.shareEntity.personName.trim().lowercase() }
+            .map { (_, dongs) ->
                 val sortedDongs = dongs.sortedBy { it.transactionDate } // Oldest first
+                val displayName = sortedDongs.first().shareEntity.personName.trim()
                 PersonDebtSummary(
-                    personName = personName,
+                    personName = displayName,
                     openDongsCount = dongs.size,
                     totalDebt = dongs.sumOf { it.amount },
                     openDongs = sortedDongs
@@ -303,9 +307,20 @@ class GroupExpensesViewModel(
     fun confirmSettle() {
         val target = _dialogState.value.settleTarget ?: return
         val mode = _dialogState.value.settleMode
-        val incomeAccountId = _dialogState.value.selectedIncomeAccountId
+        val incomeAccountId = _dialogState.value.selectedIncomeAccountId ?: uiState.value.selectedIncomeAccountId
         val categoryId = _dialogState.value.selectedCategoryId
         val createTxInPartial = _dialogState.value.createIncomeInPartial
+
+        if (mode == SettleMode.WITH_TRANSACTION && incomeAccountId == null) {
+            _userMessage.value = "لطفاً حساب واریز را انتخاب کنید"
+            return
+        }
+        if (mode == SettleMode.PARTIAL && createTxInPartial && incomeAccountId == null) {
+            _userMessage.value = "لطفاً حساب واریز را انتخاب کنید"
+            return
+        }
+
+        if (!isActionGuard.compareAndSet(false, true)) return
 
         viewModelScope.launch {
             try {
@@ -391,8 +406,12 @@ class GroupExpensesViewModel(
                     }
                 }
                 closeSettleDialog()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _userMessage.value = "خطا در تسویه: ${e.message}"
+            } finally {
+                isActionGuard.set(false)
             }
         }
     }
@@ -407,13 +426,18 @@ class GroupExpensesViewModel(
 
     fun confirmUnsettleShare() {
         val share = _dialogState.value.unsettlingShare ?: return
+        if (!isActionGuard.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
                 groupExpenseRepository.unsettleShare(share.id)
                 _dialogState.update { it.copy(unsettlingShare = null) }
                 _userMessage.value = "وضعیت دنگ ${share.personName} به تسویه‌نشده بازگردانده شد"
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _userMessage.value = "خطا در بازگردانی وضعیت: ${e.message}"
+            } finally {
+                isActionGuard.set(false)
             }
         }
     }

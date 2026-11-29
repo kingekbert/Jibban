@@ -163,6 +163,13 @@ object TransactionValidator {
         if (shares.any { it.first.isBlank() }) {
             throw FinancialValidationException("نام تمام افراد در هزینه مشترک باید مشخص باشد")
         }
+        val seenNames = mutableSetOf<String>()
+        for ((name, _) in shares) {
+            val normalized = name.trim().lowercase()
+            if (!seenNames.add(normalized)) {
+                throw FinancialValidationException("نام شرکت‌کنندگان در هزینه مشترک نمی‌تواند تکراری باشد")
+            }
+        }
         if (shares.any { it.second < 0L }) {
             throw FinancialValidationException("مبلغ سهم افراد نمی‌تواند منفی باشد")
         }
@@ -174,6 +181,29 @@ object TransactionValidator {
             }
             runningSum += shareAmount
         }
+    }
+
+    /**
+     * Canonical equal-division helper for group expenses (user + [friendCount] friends).
+     * Guarantees `friendShares.sum() + personalShare == totalAmount` to the exact Rial.
+     */
+    fun calculateEqualShareAmounts(friendCount: Int, totalAmount: Long): List<Long> {
+        if (friendCount <= 0) return emptyList()
+        if (totalAmount <= 0L) return List(friendCount) { 0L }
+        val totalPeople = friendCount + 1
+        val baseShare = totalAmount / totalPeople
+        val remainder = totalAmount % totalPeople
+        return List(friendCount) { index ->
+            if (index == 0) baseShare + remainder else baseShare
+        }
+    }
+
+    /**
+     * Calculates the payer's own personal share from [totalAmount] and [friendShareAmounts].
+     */
+    fun calculatePersonalShare(totalAmount: Long, friendShareAmounts: List<Long>): Long {
+        if (totalAmount <= 0L) return 0L
+        return (totalAmount - friendShareAmounts.sum()).coerceAtLeast(0L)
     }
 
     /**

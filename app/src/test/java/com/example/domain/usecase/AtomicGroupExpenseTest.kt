@@ -131,6 +131,14 @@ class AtomicGroupExpenseTest {
                 return before - target.size
             }
             override suspend fun getTransactionsForAccountUpToDate(accountId: Long, date: Long): List<TransactionEntity> = emptyList()
+            override suspend fun getLinkedTransferFees(transferId: Long): List<TransactionEntity> =
+                (stagedTransactions ?: committedTransactions).filter { it.linkedTransferId == transferId }
+            override suspend fun getLegacyLinkedTransferFee(feeSmsHash: String, sourceAccountId: Long): TransactionEntity? =
+                (stagedTransactions ?: committedTransactions).firstOrNull {
+                    it.type == TransactionType.EXPENSE && it.smsHash == feeSmsHash && it.accountId == sourceAccountId
+                }
+            override suspend fun getBySmsHash(smsHash: String): List<TransactionEntity> =
+                (stagedTransactions ?: committedTransactions).filter { it.smsHash == smsHash }
         }
 
         val groupExpenseDao: GroupExpenseDao = object : GroupExpenseDao {
@@ -190,6 +198,13 @@ class AtomicGroupExpenseTest {
             override suspend fun getAllShares(): List<GroupExpenseShareEntity> = committedShares.toList()
             override suspend fun deleteAllShares() = Unit
             override suspend fun deleteAllGroupExpenses() = Unit
+            override suspend fun getSharesBySettledTransactionId(transactionId: Long): List<GroupExpenseShareEntity> =
+                (stagedShares ?: committedShares).filter { it.settledTransactionId == transactionId }
+            override suspend fun getSharesByGroupExpenseId(groupExpenseId: Long): List<GroupExpenseShareEntity> =
+                (stagedShares ?: committedShares).filter { it.groupExpenseId == groupExpenseId }
+            override suspend fun deleteShareById(shareId: Long) {
+                (stagedShares ?: committedShares).removeAll { it.id == shareId }
+            }
         }
     }
 

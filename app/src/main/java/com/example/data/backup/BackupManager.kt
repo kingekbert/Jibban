@@ -191,8 +191,9 @@ private class RoomBackupStorageAdapter(
                 database.accountSmsSenderDao().insertAll(sendersToInsert)
             }
 
-            // 4. Insert core transactions (depend on accounts & categories)
-            backupData.transactions.forEach { database.transactionDao().insert(it) }
+            // 4. Insert core transactions (parents without linkedTransferId first so self-FK always succeeds)
+            val orderedTransactions = backupData.transactions.sortedBy { if (it.linkedTransferId == null) 0 else 1 }
+            orderedTransactions.forEach { database.transactionDao().insert(it) }
 
             // 5. Insert independent and secondary account/category-dependent tables
             backupData.debts?.forEach { database.debtDao().insert(it) }
@@ -426,6 +427,12 @@ class BackupManager internal constructor(
                 return "ارجاع نامعتبر به دسته‌بندی در یکی از تراکنش‌ها یافت شد."
             }
         }
+        for (tx in backupData.transactions) {
+            val linkedId = tx.linkedTransferId
+            if (linkedId != null && (linkedId !in transactionIds || linkedId == tx.id)) {
+                return "ارجاع نامعتبر به تراکنش انتقال والد در یکی از کارمزدها یافت شد."
+            }
+        }
 
         // Account SMS Senders + FK check to accounts + uniqueness of (accountId, address)
         backupData.account_sms_senders?.let { senders ->
@@ -468,11 +475,31 @@ class BackupManager internal constructor(
             }
         }
 
-        // Debts
+        // Debts + FK & uniqueness checks to transactions
         backupData.debts?.let { debts ->
+            val seenSourceTxIds = mutableSetOf<Long>()
+            val seenSettlementTxIds = mutableSetOf<Long>()
             for (debt in debts) {
                 if (isNullRef(debt) || isNullOrBlankRef(debt.personName) || isNullRef(debt.type) || debt.amount < 0L || debt.id < 0L) {
                     return "اطلاعات یکی از رکوردهای بدهی/طلب در فایل پشتیبان نامعتبر است."
+                }
+                val srcTxId = debt.sourceTransactionId
+                if (srcTxId != null) {
+                    if (srcTxId !in transactionIds) {
+                        return "ارجاع نامعتبر به تراکنش مبدأ در یکی از بدهی‌ها/طلب‌ها یافت شد."
+                    }
+                    if (!seenSourceTxIds.add(srcTxId)) {
+                        return "ارجاع تکراری به تراکنش مبدأ در جدول بدهی‌ها/طلب‌ها یافت شد."
+                    }
+                }
+                val settleTxId = debt.settlementTransactionId
+                if (settleTxId != null) {
+                    if (settleTxId !in transactionIds) {
+                        return "ارجاع نامعتبر به تراکنش تسویه در یکی از بدهی‌ها/طلب‌ها یافت شد."
+                    }
+                    if (!seenSettlementTxIds.add(settleTxId)) {
+                        return "ارجاع تکراری به تراکنش تسویه در جدول بدهی‌ها/طلب‌ها یافت شد."
+                    }
                 }
             }
         }

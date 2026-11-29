@@ -29,8 +29,11 @@ class AddTransactionUseCase(
             com.example.domain.validation.TransactionValidator.validateTransactionStructure(transaction)
             val id = transactionRepository.insertTransaction(transaction)
 
-            // Auto-sync Debt / Loan (بدهی و طلب)
-            syncDebtLoanIfApplicable(transaction)
+            // When TransactionRepository has a FinTrackDatabase, auto-debt sync already ran
+            // atomically inside the same Room transaction. Only fall back for non-DB unit mocks.
+            if (!transactionRepository.handlesAtomicDebtSync) {
+                syncDebtLoanFallback(id, transaction)
+            }
 
             Result.success(id)
         } catch (e: CancellationException) {
@@ -80,7 +83,9 @@ class AddTransactionUseCase(
                 shareMode = shareMode,
                 shares = shares
             )
-            syncDebtLoanIfApplicable(expenseTransaction)
+            if (!targetRepo.handlesAtomicDebtSync) {
+                syncDebtLoanFallback(result.transactionId, expenseTransaction)
+            }
             Result.success(result)
         } catch (e: CancellationException) {
             throw e
@@ -89,60 +94,22 @@ class AddTransactionUseCase(
         }
     }
 
-    private suspend fun syncDebtLoanIfApplicable(transaction: TransactionEntity) {
+    private suspend fun syncDebtLoanFallback(transactionId: Long, transaction: TransactionEntity) {
         val catRepo = categoryRepository ?: return
         val dRepo = debtRepository ?: return
         val catId = transaction.categoryId ?: return
 
-        try {
-            val cat = catRepo.getCategoryById(catId).firstOrNull() ?: return
-            val catName = cat.name.trim()
-
-            val isLending = catName == "قرض دادن" || catName.contains("قرض دادن") ||
-                    (catName.contains("قرض") && transaction.type == TransactionType.EXPENSE)
-            val isBorrowing = catName == "قرض گرفتن" || catName.contains("قرض گرفتن") ||
-                    (catName.contains("قرض") && transaction.type == TransactionType.INCOME)
-
-            if (isLending) {
-                // I lent money to someone -> They owe me (DebtType.OWED_TO_ME: طلب‌های من)
-                val personName = extractPersonName(transaction.note) ?: "قرض داده شده"
-                val debt = DebtEntity(
-                    personName = personName,
-                    type = DebtType.OWED_TO_ME,
-                    amount = transaction.amount,
-                    note = transaction.note?.ifBlank { "ثبت خودکار از تراکنش قرض دادن" } ?: "ثبت خودکار از تراکنش قرض دادن",
-                    createdAt = transaction.date
-                )
-                dRepo.insertDebt(debt)
-            } else if (isBorrowing) {
-                // I borrowed money from someone -> I owe them (DebtType.I_OWE: بدهی‌های من)
-                val personName = extractPersonName(transaction.note) ?: "قرض گرفته شده"
-                val debt = DebtEntity(
-                    personName = personName,
-                    type = DebtType.I_OWE,
-                    amount = transaction.amount,
-                    note = transaction.note?.ifBlank { "ثبت خودکار از تراکنش قرض گرفتن" } ?: "ثبت خودکار از تراکنش قرض گرفتن",
-                    createdAt = transaction.date
-                )
-                dRepo.insertDebt(debt)
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-
-    private fun extractPersonName(note: String?): String? {
-        if (note.isNullOrBlank()) return null
-        var cleaned = note.trim()
-        val prefixes = listOf(
-            "قرض به", "قرض دادن به", "قرض از", "قرض گرفتن از",
-            "بابت قرض به", "بابت قرض از", "بابت قرض", "قرض"
+        val cat = catRepo.getCategoryById(catId).firstOrNull() ?: return
+        val spec = com.example.domain.debt.DebtSyncPolicy.resolveAutoDebtSpec(transaction, cat) ?: return
+        dRepo.insertDebt(
+            DebtEntity(
+                personName = spec.personName,
+                type = spec.type,
+                amount = transaction.amount,
+                note = spec.note,
+                createdAt = transaction.date,
+                sourceTransactionId = transactionId
+            )
         )
-        for (prefix in prefixes) {
-            if (cleaned.startsWith(prefix, ignoreCase = true)) {
-                cleaned = cleaned.substring(prefix.length).trim()
-            }
-        }
-        return cleaned.ifBlank { null }
     }
 }

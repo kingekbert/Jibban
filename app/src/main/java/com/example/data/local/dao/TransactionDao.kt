@@ -81,6 +81,15 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
     suspend fun getByIdSync(id: Long): TransactionEntity?
 
+    @Query("SELECT * FROM transactions WHERE linkedTransferId = :transferId")
+    suspend fun getLinkedTransferFees(transferId: Long): List<TransactionEntity>
+
+    @Query("SELECT * FROM transactions WHERE smsHash = :feeSmsHash AND type = 'EXPENSE' AND accountId = :sourceAccountId AND linkedTransferId IS NULL LIMIT 1")
+    suspend fun getLegacyLinkedTransferFee(feeSmsHash: String, sourceAccountId: Long): TransactionEntity?
+
+    @Query("SELECT * FROM transactions WHERE smsHash = :smsHash")
+    suspend fun getBySmsHash(smsHash: String): List<TransactionEntity>
+
     @Query("DELETE FROM transactions WHERE smsHash = :feeSmsHash AND type = 'EXPENSE' AND accountId = :sourceAccountId")
     suspend fun deleteLinkedTransferFee(feeSmsHash: String, sourceAccountId: Long): Int
 

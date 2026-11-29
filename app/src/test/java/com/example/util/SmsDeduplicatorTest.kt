@@ -86,6 +86,14 @@ class SmsDeduplicatorTest {
             return before - list.size
         }
         override suspend fun getTransactionsForAccountUpToDate(accountId: Long, date: Long): List<TransactionEntity> = emptyList()
+        override suspend fun getLinkedTransferFees(transferId: Long): List<TransactionEntity> =
+            currentList().filter { it.linkedTransferId == transferId }
+        override suspend fun getLegacyLinkedTransferFee(feeSmsHash: String, sourceAccountId: Long): TransactionEntity? =
+            currentList().firstOrNull {
+                it.type == TransactionType.EXPENSE && it.smsHash == feeSmsHash && it.accountId == sourceAccountId
+            }
+        override suspend fun getBySmsHash(smsHash: String): List<TransactionEntity> =
+            currentList().filter { it.smsHash == smsHash }
     }
 
     private val accountMellat = AccountEntity(

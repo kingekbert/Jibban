@@ -49,7 +49,7 @@ abstract class FinTrackDatabase : RoomDatabase() {
     abstract fun accountBalanceAdjustmentDao(): com.example.data.local.dao.AccountBalanceAdjustmentDao
 
     companion object {
-        const val DATABASE_VERSION = 15
+        const val DATABASE_VERSION = 16
 
         @Volatile
         private var INSTANCE: FinTrackDatabase? = null
@@ -288,6 +288,84 @@ abstract class FinTrackDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_15_16 = object : androidx.room.migration.Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 1. Add explicit linkedTransferId column + FK + index to transactions
+                db.execSQL(
+                    "ALTER TABLE `transactions` ADD COLUMN `linkedTransferId` INTEGER DEFAULT NULL " +
+                        "REFERENCES `transactions`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transactions_linkedTransferId` " +
+                        "ON `transactions` (`linkedTransferId`)"
+                )
+
+                // Backfill linkedTransferId for legacy SMS transfer fee transactions where unambiguous
+                db.execSQL(
+                    """
+                    UPDATE `transactions`
+                    SET `linkedTransferId` = (
+                        SELECT parent.`id`
+                        FROM `transactions` AS parent
+                        WHERE parent.`type` = 'TRANSFER'
+                          AND parent.`smsHash` IS NOT NULL
+                          AND parent.`smsHash` != ''
+                          AND `transactions`.`smsHash` = parent.`smsHash` || '_fee'
+                          AND `transactions`.`accountId` = parent.`accountId`
+                        LIMIT 1
+                    )
+                    WHERE `type` = 'EXPENSE'
+                      AND `linkedTransferId` IS NULL
+                      AND `smsHash` IS NOT NULL
+                      AND `smsHash` LIKE '%\_fee' ESCAPE '\'
+                    """.trimIndent()
+                )
+
+                // 2. Recreate debts table with sourceTransactionId & settlementTransactionId FKs + unique indices
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `debts_new` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `personName` TEXT NOT NULL,
+                        `type` TEXT NOT NULL,
+                        `amount` INTEGER NOT NULL,
+                        `dueDate` INTEGER,
+                        `note` TEXT,
+                        `isSettled` INTEGER NOT NULL,
+                        `settledDate` INTEGER,
+                        `createdAt` INTEGER NOT NULL,
+                        `sourceTransactionId` INTEGER,
+                        `settlementTransactionId` INTEGER,
+                        FOREIGN KEY(`sourceTransactionId`) REFERENCES `transactions`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL,
+                        FOREIGN KEY(`settlementTransactionId`) REFERENCES `transactions`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `debts_new` (
+                        `id`, `personName`, `type`, `amount`, `dueDate`, `note`,
+                        `isSettled`, `settledDate`, `createdAt`, `sourceTransactionId`, `settlementTransactionId`
+                    )
+                    SELECT
+                        `id`, `personName`, `type`, `amount`, `dueDate`, `note`,
+                        `isSettled`, `settledDate`, `createdAt`, NULL, NULL
+                    FROM `debts`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `debts`")
+                db.execSQL("ALTER TABLE `debts_new` RENAME TO `debts`")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_debts_sourceTransactionId` " +
+                        "ON `debts` (`sourceTransactionId`)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_debts_settlementTransactionId` " +
+                        "ON `debts` (`settlementTransactionId`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): FinTrackDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -306,7 +384,8 @@ abstract class FinTrackDatabase : RoomDatabase() {
                     MIGRATION_11_12,
                     MIGRATION_12_13,
                     MIGRATION_13_14,
-                    MIGRATION_14_15
+                    MIGRATION_14_15,
+                    MIGRATION_15_16
                 )
                 .build()
                 INSTANCE = instance

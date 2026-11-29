@@ -97,6 +97,14 @@ class AtomicTransferWithFeeTest {
             return before - target.size
         }
         override suspend fun getTransactionsForAccountUpToDate(accountId: Long, date: Long): List<TransactionEntity> = emptyList()
+        override suspend fun getLinkedTransferFees(transferId: Long): List<TransactionEntity> =
+            (activeStaging ?: committedTransactions).filter { it.linkedTransferId == transferId }
+        override suspend fun getLegacyLinkedTransferFee(feeSmsHash: String, sourceAccountId: Long): TransactionEntity? =
+            (activeStaging ?: committedTransactions).firstOrNull {
+                it.type == TransactionType.EXPENSE && it.smsHash == feeSmsHash && it.accountId == sourceAccountId
+            }
+        override suspend fun getBySmsHash(smsHash: String): List<TransactionEntity> =
+            (activeStaging ?: committedTransactions).filter { it.smsHash == smsHash }
     }
 
     private fun buildUseCase(dao: TransactionalFakeTransactionDao): AddTransactionUseCase {

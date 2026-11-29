@@ -33,6 +33,15 @@ interface DebtDao {
     @Query("SELECT * FROM debts WHERE id = :id LIMIT 1")
     suspend fun getByIdSync(id: Long): DebtEntity?
 
+    @Query("SELECT * FROM debts WHERE sourceTransactionId = :transactionId LIMIT 1")
+    suspend fun getBySourceTransactionId(transactionId: Long): DebtEntity?
+
+    @Query("SELECT * FROM debts WHERE settlementTransactionId = :transactionId LIMIT 1")
+    suspend fun getBySettlementTransactionId(transactionId: Long): DebtEntity?
+
+    @Query("DELETE FROM debts WHERE sourceTransactionId = :transactionId")
+    suspend fun deleteBySourceTransactionId(transactionId: Long): Int
+
     @Query("SELECT COALESCE(SUM(amount), 0) FROM debts WHERE type = 'OWED_TO_ME' AND isSettled = 0")
     fun getTotalOwedToMe(): Flow<Long>
 

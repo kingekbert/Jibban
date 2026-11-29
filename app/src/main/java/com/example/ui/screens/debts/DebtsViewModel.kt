@@ -11,6 +11,7 @@ import com.example.data.local.entity.TransactionType
 import com.example.data.repository.AccountRepository
 import com.example.data.repository.DebtRepository
 import com.example.data.repository.TransactionRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class DebtsUiState(
     val selectedTab: DebtType = DebtType.OWED_TO_ME,
@@ -56,6 +58,7 @@ class DebtsViewModel(
     private val _selectedTab = MutableStateFlow(DebtType.OWED_TO_ME)
     private val _formState = MutableStateFlow(DebtDialogFormState())
     private val _userMessage = MutableStateFlow<String?>(null)
+    private val isActionGuard = AtomicBoolean(false)
 
     private val accountsFlow = accountRepository?.allAccounts ?: flowOf(emptyList())
 
@@ -156,41 +159,70 @@ class DebtsViewModel(
         val name = form.personName.trim()
         val amt = form.amount
         if (name.isBlank() || amt <= 0L) return
+        if (!isActionGuard.compareAndSet(false, true)) return
 
         viewModelScope.launch {
-            val existing = form.editingDebt
-            if (existing != null) {
-                debtRepository.updateDebt(
-                    existing.copy(
+            try {
+                val existing = form.editingDebt
+                if (existing != null) {
+                    debtRepository.updateDebt(
+                        existing.copy(
+                            personName = name,
+                            type = form.dialogType,
+                            amount = amt,
+                            dueDate = form.dueDate,
+                            note = form.note.ifBlank { null }
+                        )
+                    )
+                    _userMessage.value = "اطلاعات با موفقیت ویرایش شد"
+                } else {
+                    val debt = DebtEntity(
                         personName = name,
                         type = form.dialogType,
                         amount = amt,
                         dueDate = form.dueDate,
                         note = form.note.ifBlank { null }
                     )
-                )
-                _userMessage.value = "اطلاعات با موفقیت ویرایش شد"
-            } else {
-                val debt = DebtEntity(
-                    personName = name,
-                    type = form.dialogType,
-                    amount = amt,
-                    dueDate = form.dueDate,
-                    note = form.note.ifBlank { null }
-                )
-                debtRepository.insertDebt(debt)
+                    debtRepository.insertDebt(debt)
+                }
+                _formState.update { it.copy(showDialog = false, editingDebt = null) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _userMessage.value = e.message ?: "خطا در ذخیره اطلاعات بدهی/طلب"
+            } finally {
+                isActionGuard.set(false)
             }
-            _formState.update { it.copy(showDialog = false, editingDebt = null) }
         }
     }
 
     fun toggleSettled(debt: DebtEntity) {
+        if (!isActionGuard.compareAndSet(false, true)) return
         viewModelScope.launch {
-            debtRepository.markAsSettled(debt, !debt.isSettled)
+            try {
+                if (debt.isSettled) {
+                    val deletedLinkedTx = debtRepository.unsettleDebt(debt.id)
+                    _userMessage.value = if (deletedLinkedTx) {
+                        "وضعیت تسویه لغو شد و تراکنش تسویه حذف گردید"
+                    } else {
+                        "وضعیت تسویه لغو شد"
+                    }
+                } else {
+                    debtRepository.markAsSettled(debt, true)
+                    _userMessage.value = "به عنوان تسویه‌شده علامت‌گذاری شد"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _userMessage.value = e.message ?: "خطا در تغییر وضعیت تسویه"
+            } finally {
+                isActionGuard.set(false)
+            }
         }
     }
 
     fun settleDebt(debt: DebtEntity, accountId: Long?) {
+        if (!isActionGuard.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
                 debtRepository.settleDebtWithOptionalTransaction(
@@ -203,10 +235,12 @@ class DebtsViewModel(
                 } else {
                     _userMessage.value = "به عنوان تسویه‌شده علامت‌گذاری شد"
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
+            } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _userMessage.value = e.message ?: "خطا در تسویه بدهی/طلب"
+            } finally {
+                isActionGuard.set(false)
             }
         }
     }
@@ -216,14 +250,38 @@ class DebtsViewModel(
     }
 
     fun deleteDebt(debt: DebtEntity) {
+        if (!isActionGuard.compareAndSet(false, true)) return
         viewModelScope.launch {
-            debtRepository.deleteDebt(debt)
+            try {
+                debtRepository.deleteDebt(debt)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _userMessage.value = e.message ?: "خطا در حذف بدهی/طلب"
+            } finally {
+                isActionGuard.set(false)
+            }
         }
     }
 
     fun restoreDebt(debt: DebtEntity) {
+        if (!isActionGuard.compareAndSet(false, true)) return
         viewModelScope.launch {
-            debtRepository.insertDebt(debt.copy(id = 0L))
+            try {
+                debtRepository.insertDebt(
+                    debt.copy(
+                        id = 0L,
+                        sourceTransactionId = null,
+                        settlementTransactionId = null
+                    )
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _userMessage.value = e.message ?: "خطا در بازگردانی بدهی/طلب"
+            } finally {
+                isActionGuard.set(false)
+            }
         }
     }
 

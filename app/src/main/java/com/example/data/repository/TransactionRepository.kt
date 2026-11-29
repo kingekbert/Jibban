@@ -3,14 +3,15 @@ package com.example.data.repository
 import androidx.room.withTransaction
 import com.example.data.local.FinTrackDatabase
 import com.example.data.local.dao.TransactionDao
-import com.example.data.local.entity.GroupExpenseEntity
-import com.example.data.local.entity.GroupExpenseShareEntity
 import com.example.data.local.entity.GroupExpenseShareMode
-import com.example.data.local.entity.SavingsEntryType
 import com.example.data.local.entity.TransactionEntity
 import com.example.data.local.entity.TransactionType
 import com.example.data.local.relation.TransactionWithDetails
+import com.example.domain.debt.DebtSyncPolicy
+import com.example.domain.group.GroupExpenseSyncHelper
 import com.example.domain.model.CategorySummary
+import com.example.domain.transaction.DeletedTransactionSnapshot
+import com.example.domain.transaction.TransactionDependencyHelper
 import com.example.domain.validation.FinancialValidationException
 import com.example.domain.validation.FinancialWriteLock
 import com.example.domain.validation.TransactionValidator
@@ -36,6 +37,9 @@ class TransactionRepository(
     private val transactionRunner: (suspend (suspend () -> TransferInsertResult) -> TransferInsertResult)? = null,
     private val onDataChanged: () -> Unit = {}
 ) {
+    internal val handlesAtomicDebtSync: Boolean
+        get() = database != null
+
     val allTransactions: Flow<List<TransactionEntity>> = transactionDao.getAll()
     val allTransactionsWithDetails: Flow<List<TransactionWithDetails>> = transactionDao.getAllWithDetails()
 
@@ -102,13 +106,13 @@ class TransactionRepository(
     }
 
     suspend fun insertTransaction(transaction: TransactionEntity): Long = withContext(Dispatchers.IO) {
-        // Fast structural validation before acquiring write lock or touching DB
         TransactionValidator.validateTransactionStructure(transaction)
 
         val insertedId = FinancialWriteLock.withWriteLock {
             val checkAndInsert: suspend () -> Long = {
                 if (database != null) {
                     TransactionValidator.validateTransactionAgainstDatabase(transaction, database)
+                    TransactionDependencyHelper.validateLinkedTransferBeforeInsert(transaction, database)
                 }
 
                 val hash = transaction.smsHash
@@ -128,6 +132,15 @@ class TransactionRepository(
                 if (id <= 0L) {
                     throw IllegalStateException("خطا در ثبت تراکنش در پایگاه داده")
                 }
+
+                if (database != null) {
+                    DebtSyncPolicy.syncAutoDebtOnInsert(
+                        transactionId = id,
+                        transaction = transaction,
+                        db = database
+                    )
+                }
+
                 id
             }
 
@@ -142,14 +155,14 @@ class TransactionRepository(
     }
 
     /**
-     * Atomically persists a transfer transaction and its optional bank fee transaction inside
-     * a single Room database transaction. If either insert fails, the entire transaction rolls back.
+     * Atomically persists a transfer transaction and its optional companion bank fee transaction
+     * (explicitly linked via `linkedTransferId`) inside a single Room database transaction.
+     * If either insert fails, the entire transaction rolls back.
      */
     suspend fun insertTransferWithFee(
         transferTransaction: TransactionEntity,
         feeTransaction: TransactionEntity? = null
     ): TransferInsertResult = withContext(Dispatchers.IO) {
-        // Fast structural validation before acquiring lock or opening DB transaction
         TransactionValidator.validateTransferWithOptionalFeeStructure(
             transferTransaction = transferTransaction,
             feeTransaction = feeTransaction
@@ -193,13 +206,14 @@ class TransactionRepository(
                     }
                 }
 
-                val transferId = transactionDao.insert(transferTransaction)
+                val transferId = transactionDao.insert(transferTransaction.copy(linkedTransferId = null))
                 if (transferId <= 0L) {
                     throw IllegalStateException("خطا در ثبت تراکنش انتقال")
                 }
 
                 val feeId = if (feeTransaction != null) {
-                    val insertedFeeId = transactionDao.insert(feeTransaction)
+                    val linkedFee = feeTransaction.copy(linkedTransferId = transferId)
+                    val insertedFeeId = transactionDao.insert(linkedFee)
                     if (insertedFeeId <= 0L) {
                         throw IllegalStateException("خطا در ثبت تراکنش کارمزد")
                     }
@@ -230,8 +244,19 @@ class TransactionRepository(
                     val existing = transactionDao.getByIdSync(transaction.id)
                         ?: throw FinancialValidationException("تراکنش مورد نظر برای ویرایش یافت نشد")
 
-                    transactionDao.update(transaction)
-                    reconcileDependentsAfterUpdate(existing = existing, updated = transaction, db = database)
+                    TransactionDependencyHelper.validateSmsHashForUpdate(existing, transaction, database)
+                    val normalizedUpdated = TransactionDependencyHelper.normalizeIfCompanionFeeEdit(
+                        existing = existing,
+                        updated = transaction,
+                        db = database
+                    )
+
+                    transactionDao.update(normalizedUpdated)
+                    TransactionDependencyHelper.reconcileDependentsAfterUpdate(
+                        existing = existing,
+                        updated = normalizedUpdated,
+                        db = database
+                    )
                 } else {
                     transactionDao.update(transaction)
                 }
@@ -248,9 +273,8 @@ class TransactionRepository(
 
     /**
      * Atomically updates an existing transaction AND its optional group expense shares in a single
-     * database transaction. Preserves share settlement statuses for matching participant names,
-     * removes group expenses when disabled or when type is not EXPENSE, and reconciles all
-     * dependent savings/settlement records cleanly.
+     * database transaction, synchronizing companion transfer fees, auto-generated debts, savings
+     * entries, and group share settlement states safely.
      */
     suspend fun updateTransactionWithGroupExpense(
         transaction: TransactionEntity,
@@ -270,48 +294,36 @@ class TransactionRepository(
                     val existing = transactionDao.getByIdSync(transaction.id)
                         ?: throw FinancialValidationException("تراکنش مورد نظر برای ویرایش یافت نشد")
 
-                    transactionDao.update(transaction)
-                    reconcileDependentsAfterUpdate(existing = existing, updated = transaction, db = database)
+                    TransactionDependencyHelper.validateSmsHashForUpdate(existing, transaction, database)
+                    val normalizedUpdated = TransactionDependencyHelper.normalizeIfCompanionFeeEdit(
+                        existing = existing,
+                        updated = transaction,
+                        db = database
+                    )
+
+                    transactionDao.update(normalizedUpdated)
+                    TransactionDependencyHelper.reconcileDependentsAfterUpdate(
+                        existing = existing,
+                        updated = normalizedUpdated,
+                        db = database
+                    )
 
                     val groupDao = database.groupExpenseDao()
-                    if (isGroupExpense && transaction.type == TransactionType.EXPENSE) {
-                        val existingGroup = groupDao.getByTransactionId(transaction.id)
-                        val createdAt = existingGroup?.groupExpense?.createdAt ?: System.currentTimeMillis()
-                        val previousByKey = mutableMapOf<String, ArrayDeque<GroupExpenseShareEntity>>()
-                        existingGroup?.shares?.forEach { prevShare ->
-                            val key = prevShare.personName.trim().lowercase()
-                            previousByKey.getOrPut(key) { ArrayDeque() }.addLast(prevShare)
-                        }
-
-                        groupDao.deleteByTransactionId(transaction.id)
-                        val groupExpenseId = groupDao.insertGroupExpense(
-                            GroupExpenseEntity(
-                                transactionId = transaction.id,
-                                shareMode = shareMode,
-                                createdAt = createdAt
-                            )
+                    if (isGroupExpense && normalizedUpdated.type == TransactionType.EXPENSE) {
+                        GroupExpenseSyncHelper.replaceGroupExpenseSafely(
+                            transactionId = normalizedUpdated.id,
+                            shareMode = shareMode,
+                            newShares = shares,
+                            groupDao = groupDao,
+                            transactionDao = transactionDao
                         )
-                        if (groupExpenseId <= 0L) {
-                            throw IllegalStateException("خطا در ثبت اطلاعات هزینه مشترک")
-                        }
-
-                        val shareEntities = shares.map { (name, amount) ->
-                            val trimmed = name.trim()
-                            val matchedPrev = previousByKey[trimmed.lowercase()]?.removeFirstOrNull()
-                            GroupExpenseShareEntity(
-                                groupExpenseId = groupExpenseId,
-                                personName = trimmed,
-                                amount = amount,
-                                isSettled = matchedPrev?.isSettled ?: false,
-                                settledTransactionId = matchedPrev?.settledTransactionId
-                            )
-                        }
-                        val insertedShareIds = groupDao.insertShares(shareEntities)
-                        if (insertedShareIds.size != shareEntities.size || insertedShareIds.any { it <= 0L }) {
-                            throw IllegalStateException("خطا در ثبت سهم‌های هزینه مشترک")
-                        }
-                    } else {
-                        groupDao.deleteByTransactionId(transaction.id)
+                    } else if (normalizedUpdated.type == TransactionType.EXPENSE) {
+                        // Only need explicit removal when type remained EXPENSE (non-EXPENSE already removed above)
+                        GroupExpenseSyncHelper.removeGroupExpenseSafely(
+                            transactionId = normalizedUpdated.id,
+                            groupDao = groupDao,
+                            transactionDao = transactionDao
+                        )
                     }
                 } else {
                     transactionDao.update(transaction)
@@ -328,49 +340,29 @@ class TransactionRepository(
     }
 
     /**
-     * Atomically deletes a transaction and reconciles all financially meaningful dependents:
-     * 1. Unsettles any [GroupExpenseShareEntity] whose `settledTransactionId == tx.id` so it is
-     *    never left marked `isSettled = true` with a null reference.
-     * 2. Recomputes `isCompleted` for any savings goal affected by cascading deletion of its
-     *    linked [com.example.data.local.entity.SavingsGoalEntryEntity].
-     * 3. Removes any companion transfer fee transaction (`${tx.smsHash}_fee`) linked to a deleted
-     *    transfer so no orphan fee remains on the source account.
+     * Atomically deletes a transaction, reconciles all dependent records (transfer fees, group
+     * expenses/settlements, savings goals, auto-debts, debt settlements), and returns a complete
+     * [DeletedTransactionSnapshot] suitable for faithful Undo restoration.
      */
-    suspend fun deleteTransaction(transaction: TransactionEntity) = withContext(Dispatchers.IO) {
-        FinancialWriteLock.withWriteLock {
-            val performDelete: suspend () -> Unit = {
+    suspend fun deleteTransactionWithSnapshot(
+        transaction: TransactionEntity
+    ): DeletedTransactionSnapshot? = withContext(Dispatchers.IO) {
+        val snapshot = FinancialWriteLock.withWriteLock {
+            val performDelete: suspend () -> DeletedTransactionSnapshot? = {
                 if (database != null) {
                     val existing = if (transaction.id > 0L) {
                         transactionDao.getByIdSync(transaction.id)
                     } else {
                         transaction
                     }
-
                     if (existing != null) {
-                        // 1. Unsettle any group expense shares settled by this transaction
-                        database.groupExpenseDao().unsettleSharesByTransactionId(existing.id)
-
-                        // 2. Capture affected savings goals before FK cascade deletes their entries
-                        val linkedSavingsEntries = database.savingsGoalDao().getEntriesByTransactionId(existing.id)
-                        val affectedGoalIds = linkedSavingsEntries.map { it.goalId }.distinct()
-
-                        // 3. Delete linked transfer fee transaction if deleting a transfer with smsHash
-                        if (existing.type == TransactionType.TRANSFER &&
-                            !existing.smsHash.isNullOrBlank() &&
-                            existing.accountId != null
-                        ) {
-                            val expectedFeeHash = "${existing.smsHash}_fee"
-                            transactionDao.deleteLinkedTransferFee(expectedFeeHash, existing.accountId)
-                        }
-
-                        // 4. Delete the transaction (FK CASCADE cleans up group_expenses & savings_goal_entries)
-                        transactionDao.delete(existing)
-
-                        // 5. Recompute savings goal completion status after entry removal
-                        recomputeSavingsGoalsCompletion(affectedGoalIds, database)
+                        TransactionDependencyHelper.deleteWithSnapshotInternal(existing, database)
+                    } else {
+                        null
                     }
                 } else {
                     transactionDao.delete(transaction)
+                    DeletedTransactionSnapshot(transaction = transaction)
                 }
             }
 
@@ -380,64 +372,36 @@ class TransactionRepository(
                 performDelete()
             }
         }
-        onDataChanged()
+        if (snapshot != null) {
+            onDataChanged()
+        }
+        snapshot
     }
 
-    private suspend fun reconcileDependentsAfterUpdate(
-        existing: TransactionEntity,
-        updated: TransactionEntity,
-        db: FinTrackDatabase
-    ) {
-        // Group expenses can only belong to EXPENSE transactions
-        if (updated.type != TransactionType.EXPENSE) {
-            db.groupExpenseDao().deleteByTransactionId(updated.id)
-        }
+    suspend fun deleteTransaction(transaction: TransactionEntity) {
+        deleteTransactionWithSnapshot(transaction)
+    }
 
-        // If an INCOME settlement transaction is converted to non-INCOME, unsettle linked shares
-        if (existing.type == TransactionType.INCOME && updated.type != TransactionType.INCOME) {
-            db.groupExpenseDao().unsettleSharesByTransactionId(updated.id)
-        }
-
-        // Sync linked savings goal entries and recompute goal completion
-        val savingsDao = db.savingsGoalDao()
-        val linkedEntries = savingsDao.getEntriesByTransactionId(updated.id)
-        if (linkedEntries.isNotEmpty()) {
-            val affectedGoalIds = linkedEntries.map { it.goalId }.distinct()
-            if (updated.type == TransactionType.TRANSFER) {
-                savingsDao.deleteEntryByTransactionId(updated.id)
+    /**
+     * Atomically restores a previously deleted transaction and all of its dependent records from
+     * [snapshot]. Idempotent against repeated calls and safe if dependent rows changed in the meantime.
+     */
+    suspend fun restoreDeletedTransaction(snapshot: DeletedTransactionSnapshot): Long = withContext(Dispatchers.IO) {
+        val restoredId = FinancialWriteLock.withWriteLock {
+            if (database != null) {
+                database.withTransaction {
+                    TransactionDependencyHelper.restoreSnapshotInternal(snapshot, database)
+                }
             } else {
-                val newEntryType = if (updated.type == TransactionType.EXPENSE) {
-                    SavingsEntryType.DEPOSIT
-                } else {
-                    SavingsEntryType.WITHDRAW
+                val id = transactionDao.insert(snapshot.transaction)
+                if (id <= 0L) {
+                    throw IllegalStateException("خطا در بازگردانی تراکنش")
                 }
-                linkedEntries.forEach { entry ->
-                    savingsDao.updateEntry(
-                        entry.copy(
-                            amount = updated.amount,
-                            date = updated.date,
-                            type = newEntryType
-                        )
-                    )
-                }
-            }
-            recomputeSavingsGoalsCompletion(affectedGoalIds, db)
-        }
-    }
-
-    private suspend fun recomputeSavingsGoalsCompletion(
-        goalIds: List<Long>,
-        db: FinTrackDatabase
-    ) {
-        val savingsDao = db.savingsGoalDao()
-        for (goalId in goalIds) {
-            val goal = savingsDao.getGoalByIdSync(goalId) ?: continue
-            val netSaved = savingsDao.getNetAmountForGoal(goalId).coerceAtLeast(0L)
-            val isCompleted = goal.targetAmount > 0L && netSaved >= goal.targetAmount
-            if (goal.isCompleted != isCompleted) {
-                savingsDao.updateCompletedStatus(goalId, isCompleted)
+                id
             }
         }
+        onDataChanged()
+        restoredId
     }
 
     suspend fun updateBookmark(id: Long, isBookmarked: Boolean) = withContext(Dispatchers.IO) {

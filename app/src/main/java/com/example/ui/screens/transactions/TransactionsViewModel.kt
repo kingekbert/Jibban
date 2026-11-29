@@ -11,16 +11,24 @@ import com.example.data.local.relation.TransactionWithDetails
 import com.example.data.repository.AccountRepository
 import com.example.data.repository.CategoryRepository
 import com.example.data.repository.TransactionRepository
+import com.example.domain.transaction.DeletedTransactionSnapshot
 import com.example.util.JalaliDate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicReference
 
 enum class DateFilterPeriod(val label: String) {
     TODAY("امروز"),
@@ -96,7 +104,17 @@ class TransactionsViewModel(
     private val _zoomLevel = MutableStateFlow(1.0f)
     private val _onlyBookmarked = MutableStateFlow(false)
 
-    private var recentlyDeletedTransaction: TransactionEntity? = null
+    sealed class TransactionActionEvent {
+        data class Deleted(val snapshotId: String, val message: String = "تراکنش حذف شد") : TransactionActionEvent()
+        data class Info(val message: String) : TransactionActionEvent()
+        data class Error(val message: String) : TransactionActionEvent()
+    }
+
+    private val _actionEvents = MutableSharedFlow<TransactionActionEvent>(extraBufferCapacity = 8)
+    val actionEvents: SharedFlow<TransactionActionEvent> = _actionEvents.asSharedFlow()
+
+    private val deleteUndoMutex = Mutex()
+    private val pendingUndoSnapshot = AtomicReference<DeletedTransactionSnapshot?>(null)
 
     val uiState: StateFlow<TransactionsUiState> = combine(
         transactionRepository.allTransactionsWithDetails,
@@ -389,28 +407,50 @@ class TransactionsViewModel(
     }
 
     fun deleteTransaction(transaction: TransactionEntity) {
-        recentlyDeletedTransaction = transaction
         viewModelScope.launch {
-            try {
-                transactionRepository.deleteTransaction(transaction)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                android.util.Log.e("TransactionsVM", "Failed to delete transaction ${transaction.id}", e)
+            deleteUndoMutex.withLock {
+                try {
+                    val snapshot = transactionRepository.deleteTransactionWithSnapshot(transaction)
+                    if (snapshot != null) {
+                        pendingUndoSnapshot.set(snapshot)
+                        _actionEvents.tryEmit(TransactionActionEvent.Deleted(snapshot.snapshotId))
+                    } else {
+                        _actionEvents.tryEmit(TransactionActionEvent.Error("تراکنش مورد نظر یافت نشد"))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.e("TransactionsVM", "Failed to delete transaction ${transaction.id}", e)
+                    _actionEvents.tryEmit(
+                        TransactionActionEvent.Error(e.message ?: "خطا در حذف تراکنش")
+                    )
+                }
             }
         }
     }
 
-    fun undoDelete() {
-        val deleted = recentlyDeletedTransaction ?: return
-        recentlyDeletedTransaction = null
+    fun undoDelete(expectedSnapshotId: String? = null) {
         viewModelScope.launch {
-            try {
-                transactionRepository.insertTransaction(deleted.copy(id = 0L))
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                android.util.Log.e("TransactionsVM", "Failed to undo transaction delete", e)
+            deleteUndoMutex.withLock {
+                val snapshot = pendingUndoSnapshot.get() ?: return@withLock
+                if (expectedSnapshotId != null && snapshot.snapshotId != expectedSnapshotId) {
+                    return@withLock
+                }
+                // Consume snapshot immediately before restore so concurrent/repeated calls can never duplicate
+                if (!pendingUndoSnapshot.compareAndSet(snapshot, null)) {
+                    return@withLock
+                }
+                try {
+                    transactionRepository.restoreDeletedTransaction(snapshot)
+                    _actionEvents.tryEmit(TransactionActionEvent.Info("تراکنش با موفقیت بازگردانی شد"))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.e("TransactionsVM", "Failed to undo transaction delete", e)
+                    _actionEvents.tryEmit(
+                        TransactionActionEvent.Error(e.message ?: "بازگردانی تراکنش ممکن نیست")
+                    )
+                }
             }
         }
     }

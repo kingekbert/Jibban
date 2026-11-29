@@ -152,6 +152,36 @@ fun TransactionsScreen(
         onToggleFullscreen(state.isFullscreen)
     }
 
+    LaunchedEffect(viewModel) {
+        viewModel.actionEvents.collect { event ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            when (event) {
+                is TransactionsViewModel.TransactionActionEvent.Deleted -> {
+                    val result = snackbarHostState.showSnackbar(
+                        message = event.message,
+                        actionLabel = "بازگردانی",
+                        duration = SnackbarDuration.Short
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        viewModel.undoDelete(event.snapshotId)
+                    }
+                }
+                is TransactionsViewModel.TransactionActionEvent.Info -> {
+                    snackbarHostState.showSnackbar(
+                        message = event.message,
+                        duration = SnackbarDuration.Short
+                    )
+                }
+                is TransactionsViewModel.TransactionActionEvent.Error -> {
+                    snackbarHostState.showSnackbar(
+                        message = event.message,
+                        duration = SnackbarDuration.Long
+                    )
+                }
+            }
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             onToggleFullscreen(false)
@@ -259,17 +289,6 @@ fun TransactionsScreen(
                         if (tx != null) {
                             viewModel.deleteTransaction(tx)
                             transactionToDelete = null
-
-                            scope.launch {
-                                val result = snackbarHostState.showSnackbar(
-                                    message = "تراکنش حذف شد",
-                                    actionLabel = "بازگردانی",
-                                    duration = SnackbarDuration.Short
-                                )
-                                if (result == SnackbarResult.ActionPerformed) {
-                                    viewModel.undoDelete()
-                                }
-                            }
                         }
                     }
                 ) {

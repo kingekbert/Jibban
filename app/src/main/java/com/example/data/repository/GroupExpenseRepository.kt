@@ -46,6 +46,9 @@ class GroupExpenseRepository private constructor(
         transactionRunner = transactionRunner
     )
 
+    internal val handlesAtomicDebtSync: Boolean
+        get() = database != null
+
     @Suppress("UNCHECKED_CAST")
     private suspend fun <T> runAtomic(block: suspend () -> T): T {
         return FinancialWriteLock.withWriteLock {
@@ -98,13 +101,28 @@ data class MatchedShareResult(
     }
 
     suspend fun settleShareWithTransactionId(shareId: Long, transactionId: Long) {
-        val share = groupExpenseDao.getShareById(shareId) ?: return
-        groupExpenseDao.updateShare(
-            share.copy(
-                isSettled = true,
-                settledTransactionId = transactionId
+        runAtomic {
+            val share = groupExpenseDao.getShareById(shareId)
+                ?: throw FinancialValidationException("سهم مورد نظر یافت نشد")
+            if (share.isSettled) {
+                throw FinancialValidationException("این سهم قبلاً تسویه شده است")
+            }
+            val tx = transactionDao.getByIdSync(transactionId)
+                ?: throw FinancialValidationException("تراکنش تسویه انتخاب‌شده یافت نشد")
+            if (tx.type != TransactionType.INCOME || tx.amount <= 0L) {
+                throw FinancialValidationException("تراکنش تسویه دنگ باید یک درآمد معتبر باشد")
+            }
+            val alreadyLinked = groupExpenseDao.getSharesBySettledTransactionId(transactionId)
+            if (alreadyLinked.isNotEmpty()) {
+                throw FinancialValidationException("این تراکنش قبلاً به تسویه سهم دیگری متصل شده است")
+            }
+            groupExpenseDao.updateShare(
+                share.copy(
+                    isSettled = true,
+                    settledTransactionId = transactionId
+                )
             )
-        )
+        }
     }
 
     suspend fun settleShareWithIncomeTransaction(
@@ -192,6 +210,14 @@ data class MatchedShareResult(
                 shares = shares
             )
 
+            if (database != null) {
+                com.example.domain.debt.DebtSyncPolicy.syncAutoDebtOnInsert(
+                    transactionId = txId,
+                    transaction = expenseTransaction,
+                    db = database
+                )
+            }
+
             GroupExpenseInsertResult(
                 transactionId = txId,
                 groupExpenseId = groupExpenseId,
@@ -227,8 +253,11 @@ data class MatchedShareResult(
     }
 
     /**
-     * Updates an existing transaction's group expense while preserving settlement state
-     * (`isSettled` and `settledTransactionId`) for matching participant entries.
+     * Updates an existing transaction's group expense safely:
+     * preserves settlement state ONLY when a participant remains with the exact same total share
+     * amount; invalidates & removes exclusive settlement transactions when a settled participant
+     * is removed or their share amount changes; rejects edits that would break cross-expense
+     * combined settlements.
      */
     suspend fun updateGroupExpensePreservingSettlements(
         transactionId: Long,
@@ -241,43 +270,20 @@ data class MatchedShareResult(
         }
 
         runAtomic {
-            val existing = groupExpenseDao.getByTransactionId(transactionId)
-            val createdAt = existing?.groupExpense?.createdAt ?: System.currentTimeMillis()
-            val previousByKey = mutableMapOf<String, ArrayDeque<GroupExpenseShareEntity>>()
-            existing?.shares?.forEach { prevShare ->
-                val key = prevShare.personName.trim().lowercase()
-                previousByKey.getOrPut(key) { ArrayDeque() }.addLast(prevShare)
+            val parentTx = transactionDao.getByIdSync(transactionId)
+            if (parentTx != null) {
+                TransactionValidator.validateGroupExpenseStructure(parentTx, shares)
+            } else {
+                val sum = shares.sumOf { it.second }
+                TransactionValidator.validateGroupShares(maxOf(sum, 1L), shares)
             }
-
-            groupExpenseDao.deleteByTransactionId(transactionId)
-
-            val groupExpenseId = groupExpenseDao.insertGroupExpense(
-                GroupExpenseEntity(
-                    transactionId = transactionId,
-                    shareMode = shareMode,
-                    createdAt = createdAt
-                )
+            com.example.domain.group.GroupExpenseSyncHelper.replaceGroupExpenseSafely(
+                transactionId = transactionId,
+                shareMode = shareMode,
+                newShares = shares,
+                groupDao = groupExpenseDao,
+                transactionDao = transactionDao
             )
-            if (groupExpenseId <= 0L) {
-                throw IllegalStateException("خطا در ثبت اطلاعات هزینه مشترک")
-            }
-
-            val shareEntities = shares.map { (name, amount) ->
-                val trimmed = name.trim()
-                val matchedPrev = previousByKey[trimmed.lowercase()]?.removeFirstOrNull()
-                GroupExpenseShareEntity(
-                    groupExpenseId = groupExpenseId,
-                    personName = trimmed,
-                    amount = amount,
-                    isSettled = matchedPrev?.isSettled ?: false,
-                    settledTransactionId = matchedPrev?.settledTransactionId
-                )
-            }
-
-            val insertedShareIds = groupExpenseDao.insertShares(shareEntities)
-            if (insertedShareIds.size != shareEntities.size || insertedShareIds.any { it <= 0L }) {
-                throw IllegalStateException("خطا در ثبت سهم‌های هزینه مشترک")
-            }
         }
     }
 
@@ -375,11 +381,14 @@ data class MatchedShareResult(
     suspend fun unsettleShare(shareId: Long) {
         runAtomic {
             val share = groupExpenseDao.getShareById(shareId) ?: return@runAtomic
+            if (!share.isSettled) return@runAtomic
+
             val incomeTxId = share.settledTransactionId
-            if (incomeTxId != null) {
-                // Unsettle all shares linked to this income transaction before deleting it
+            val affectedPairs = if (incomeTxId != null) {
+                val linkedShares = groupExpenseDao.getSharesBySettledTransactionId(incomeTxId)
                 groupExpenseDao.unsettleSharesByTransactionId(incomeTxId)
                 transactionDao.deleteById(incomeTxId)
+                linkedShares.map { it.groupExpenseId to it.personName }
             } else {
                 groupExpenseDao.updateShare(
                     share.copy(
@@ -387,7 +396,19 @@ data class MatchedShareResult(
                         settledTransactionId = null
                     )
                 )
+                listOf(share.groupExpenseId to share.personName)
             }
+
+            // Merge fragmented open shares for the same person within each affected group expense
+            affectedPairs
+                .distinctBy { it.first to it.second.trim().lowercase() }
+                .forEach { (groupExpenseId, personName) ->
+                    com.example.domain.group.GroupExpenseSyncHelper.mergeOpenSharesForPerson(
+                        groupExpenseId = groupExpenseId,
+                        personName = personName,
+                        groupDao = groupExpenseDao
+                    )
+                }
         }
     }
 
@@ -398,23 +419,36 @@ data class MatchedShareResult(
         categoryId: Long? = null,
         customNote: String? = null
     ) {
-        if (shareIds.isEmpty()) return
+        val uniqueIds = shareIds.distinct()
+        if (uniqueIds.isEmpty()) {
+            throw FinancialValidationException("هیچ سهمی برای تسویه انتخاب نشده است")
+        }
         runAtomic {
-            val openShares = shareIds.distinct().mapNotNull { groupExpenseDao.getShareById(it) }
-                .filter { !it.isSettled }
-            if (openShares.isEmpty()) {
-                throw FinancialValidationException("سهم باز معتبری برای تسویه وجود ندارد")
+            val requestedShares = uniqueIds.map { id ->
+                groupExpenseDao.getShareById(id)
+                    ?: throw FinancialValidationException("یکی از سهم‌های انتخاب‌شده یافت نشد")
+            }
+            if (requestedShares.any { it.isSettled }) {
+                throw FinancialValidationException("یکی از سهم‌های انتخاب‌شده قبلاً تسویه شده است")
+            }
+            val distinctPeople = requestedShares.map { it.personName.trim().lowercase() }.distinct()
+            if (distinctPeople.size > 1) {
+                throw FinancialValidationException("تسویه یکجا فقط برای سهم‌های یک شخص مجاز است")
             }
 
+            val exactTotal = requestedShares.sumOf { it.amount }
             var createdIncomeId: Long? = null
             if (incomeAccountId != null) {
-                if (totalAmount <= 0L) {
+                if (exactTotal <= 0L || totalAmount <= 0L) {
                     throw FinancialValidationException("مبلغ تسویه باید بزرگتر از صفر باشد")
+                }
+                if (totalAmount != exactTotal) {
+                    throw FinancialValidationException("مبلغ تسویه با مجموع سهم‌های انتخاب‌شده همخوانی ندارد")
                 }
                 val now = System.currentTimeMillis()
                 val note = customNote ?: "تسویه دنگ‌های مشترک"
                 val incomeTransaction = TransactionEntity(
-                    amount = totalAmount,
+                    amount = exactTotal,
                     type = TransactionType.INCOME,
                     accountId = incomeAccountId,
                     categoryId = categoryId,
@@ -427,9 +461,12 @@ data class MatchedShareResult(
                     TransactionValidator.validateTransactionStructure(incomeTransaction)
                 }
                 createdIncomeId = transactionDao.insert(incomeTransaction)
+                if (createdIncomeId <= 0L) {
+                    throw IllegalStateException("خطا در ثبت تراکنش تسویه دنگ‌ها")
+                }
             }
 
-            for (share in openShares) {
+            for (share in requestedShares) {
                 groupExpenseDao.updateShare(
                     share.copy(
                         isSettled = true,
@@ -456,7 +493,10 @@ data class MatchedShareResult(
             if (share.isSettled) {
                 throw FinancialValidationException("این سهم قبلاً تسویه شده است")
             }
-            if (settleAmount >= share.amount) {
+            if (settleAmount > share.amount) {
+                throw FinancialValidationException("مبلغ تسویه جزئی نمی‌تواند بیشتر از مبلغ سهم باشد")
+            }
+            if (settleAmount == share.amount) {
                 settleShareInternal(shareId, incomeAccountId, categoryId, customNote)
                 return@runAtomic
             }
@@ -479,6 +519,9 @@ data class MatchedShareResult(
                     TransactionValidator.validateTransactionStructure(incomeTransaction)
                 }
                 createdIncomeId = transactionDao.insert(incomeTransaction)
+                if (createdIncomeId <= 0L) {
+                    throw IllegalStateException("خطا در ثبت تراکنش تسویه جزئی")
+                }
             }
 
             val remainingAmount = share.amount - settleAmount
@@ -514,9 +557,17 @@ data class MatchedShareResult(
             val allExpenses = groupExpenseDao.getAllWithSharesList()
             val openSharesWithDate = allExpenses.flatMap { exp ->
                 val date = exp.transaction?.date ?: exp.groupExpense.createdAt
-                exp.shares.filter { !it.isSettled && it.personName.equals(personName, ignoreCase = true) }
+                exp.shares.filter { !it.isSettled && it.personName.trim().equals(personName.trim(), ignoreCase = true) }
                     .map { it to date }
             }.sortedBy { it.second }
+
+            val totalOpenDebt = openSharesWithDate.sumOf { it.first.amount }
+            if (totalOpenDebt <= 0L) {
+                throw FinancialValidationException("سهم باز معتبری برای این شخص وجود ندارد")
+            }
+            if (amountToSettle > totalOpenDebt) {
+                throw FinancialValidationException("مبلغ تسویه بیشتر از کل بدهی باز این شخص است")
+            }
 
             var remainingToSettle = amountToSettle
             var totalActuallySettled = 0L
@@ -536,14 +587,10 @@ data class MatchedShareResult(
                 }
             }
 
-            if (totalActuallySettled <= 0L) {
-                throw FinancialValidationException("سهم باز معتبری برای این شخص وجود ندارد")
-            }
-
             var createdIncomeId: Long? = null
             if (incomeAccountId != null) {
                 val now = System.currentTimeMillis()
-                val note = customNote ?: "تسویه دنگ $personName"
+                val note = customNote ?: "تسویه دنگ ${personName.trim()}"
                 val incomeTransaction = TransactionEntity(
                     amount = totalActuallySettled,
                     type = TransactionType.INCOME,
@@ -558,6 +605,9 @@ data class MatchedShareResult(
                     TransactionValidator.validateTransactionStructure(incomeTransaction)
                 }
                 createdIncomeId = transactionDao.insert(incomeTransaction)
+                if (createdIncomeId <= 0L) {
+                    throw IllegalStateException("خطا در ثبت تراکنش تسویه دنگ")
+                }
             }
 
             for (shareId in fullySettledShareIds) {
@@ -588,6 +638,12 @@ data class MatchedShareResult(
     }
 
     suspend fun deleteGroupExpenseByTransaction(transactionId: Long) {
-        groupExpenseDao.deleteByTransactionId(transactionId)
+        runAtomic {
+            com.example.domain.group.GroupExpenseSyncHelper.removeGroupExpenseSafely(
+                transactionId = transactionId,
+                groupDao = groupExpenseDao,
+                transactionDao = transactionDao
+            )
+        }
     }
 }

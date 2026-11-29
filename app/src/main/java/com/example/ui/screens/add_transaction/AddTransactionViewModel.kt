@@ -340,15 +340,9 @@ class AddTransactionViewModel(
 
     private fun recalculateEqualShares(shares: List<GroupShareInput>, totalAmount: Long): List<GroupShareInput> {
         if (shares.isEmpty()) return shares
-        // User themselves is part of the consumers, so total people = friends + 1 (user)
-        val count = shares.size + 1
-        val baseShare = totalAmount / count
-        val remainder = totalAmount % count
-
+        val equalAmounts = com.example.domain.validation.TransactionValidator.calculateEqualShareAmounts(shares.size, totalAmount)
         return shares.mapIndexed { index, item ->
-            // First friend receives remainder to strictly ensure sum equals exact Rial
-            val amount = if (index == 0) baseShare + remainder else baseShare
-            item.copy(amount = amount)
+            item.copy(amount = equalAmounts[index])
         }
     }
 
@@ -393,6 +387,11 @@ class AddTransactionViewModel(
             }
             if (state.groupShares.any { it.name.isBlank() }) {
                 _uiState.update { it.copy(errorMessage = "نام تمام افراد در هزینه مشترک باید مشخص باشد") }
+                return
+            }
+            val uniqueNames = state.groupShares.map { it.name.trim().lowercase() }.distinct()
+            if (uniqueNames.size != state.groupShares.size) {
+                _uiState.update { it.copy(errorMessage = "نام شرکت‌کنندگان در هزینه مشترک نمی‌تواند تکراری باشد") }
                 return
             }
             if (state.groupShareMode == GroupExpenseShareMode.CUSTOM) {

@@ -55,6 +55,15 @@ interface GroupExpenseDao {
     @Query("SELECT * FROM group_expense_shares WHERE id = :shareId LIMIT 1")
     suspend fun getShareById(shareId: Long): GroupExpenseShareEntity?
 
+    @Query("SELECT * FROM group_expense_shares WHERE settledTransactionId = :transactionId")
+    suspend fun getSharesBySettledTransactionId(transactionId: Long): List<GroupExpenseShareEntity>
+
+    @Query("SELECT * FROM group_expense_shares WHERE groupExpenseId = :groupExpenseId")
+    suspend fun getSharesByGroupExpenseId(groupExpenseId: Long): List<GroupExpenseShareEntity>
+
+    @Query("DELETE FROM group_expense_shares WHERE id = :shareId")
+    suspend fun deleteShareById(shareId: Long)
+
     @Query("SELECT * FROM group_expense_shares WHERE isSettled = 0 AND amount = :amount")
     suspend fun getOpenSharesByAmount(amount: Long): List<GroupExpenseShareEntity>
 
