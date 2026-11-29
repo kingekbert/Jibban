@@ -88,9 +88,15 @@ class ChequesViewModel(
 
     fun clearChequeWithAccount(cheque: ChequeEntity, accountId: Long) {
         viewModelScope.launch {
-            chequeRepository.clearChequeAndRegisterTransaction(cheque.id, accountId, transactionRepository)
-            val actionName = if (cheque.type == ChequeType.PAYABLE) "پاس شدن چک پرداختی" else "وصول چک دریافتی"
-            _successMessage.value = "$actionName با موفقیت در تراکنش‌های حساب ثبت شد"
+            try {
+                chequeRepository.clearChequeAndRegisterTransaction(cheque.id, accountId, transactionRepository)
+                val actionName = if (cheque.type == ChequeType.PAYABLE) "پاس شدن چک پرداختی" else "وصول چک دریافتی"
+                _successMessage.value = "$actionName با موفقیت در تراکنش‌های حساب ثبت شد"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _successMessage.value = e.message ?: "خطا در ثبت تراکنش چک"
+            }
         }
     }
 

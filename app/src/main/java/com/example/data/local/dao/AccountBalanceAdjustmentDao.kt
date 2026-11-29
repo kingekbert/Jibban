@@ -29,10 +29,10 @@ interface AccountBalanceAdjustmentDao {
     @Query("SELECT COALESCE(SUM(amount), 0) FROM account_balance_adjustments WHERE accountId = :accountId AND date <= :date")
     suspend fun getTotalAdjustmentUpToDate(accountId: Long, date: Long): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(adjustment: AccountBalanceAdjustmentEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertAll(adjustments: List<AccountBalanceAdjustmentEntity>)
 
     @Delete

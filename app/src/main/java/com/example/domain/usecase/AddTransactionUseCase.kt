@@ -25,13 +25,8 @@ class AddTransactionUseCase(
     }
 
     suspend operator fun invoke(transaction: TransactionEntity): Result<Long> {
-        if (transaction.amount <= 0) {
-            return Result.failure(IllegalArgumentException("مبلغ باید بزرگتر از صفر باشد"))
-        }
-        if (transaction.accountId == null) {
-            return Result.failure(IllegalArgumentException("حساب انتخاب نشده است"))
-        }
         return try {
+            com.example.domain.validation.TransactionValidator.validateTransactionStructure(transaction)
             val id = transactionRepository.insertTransaction(transaction)
 
             // Auto-sync Debt / Loan (بدهی و طلب)
@@ -49,38 +44,11 @@ class AddTransactionUseCase(
         transferTransaction: TransactionEntity,
         feeTransaction: TransactionEntity? = null
     ): Result<TransferInsertResult> {
-        if (transferTransaction.type != TransactionType.TRANSFER) {
-            return Result.failure(IllegalArgumentException("نوع تراکنش باید انتقال بین حساب‌ها باشد"))
-        }
-        if (transferTransaction.amount <= 0L) {
-            return Result.failure(IllegalArgumentException("مبلغ انتقال باید بزرگتر از صفر باشد"))
-        }
-        if (transferTransaction.accountId == null) {
-            return Result.failure(IllegalArgumentException("حساب مبدأ انتخاب نشده است"))
-        }
-        if (transferTransaction.toAccountId == null) {
-            return Result.failure(IllegalArgumentException("حساب مقصد انتخاب نشده است"))
-        }
-        if (transferTransaction.accountId == transferTransaction.toAccountId) {
-            return Result.failure(IllegalArgumentException("حساب مبدأ و مقصد نمی‌توانند یکسان باشند"))
-        }
-
-        if (feeTransaction != null) {
-            if (feeTransaction.type != TransactionType.EXPENSE) {
-                return Result.failure(IllegalArgumentException("نوع تراکنش کارمزد باید هزینه باشد"))
-            }
-            if (feeTransaction.amount <= 0L) {
-                return Result.failure(IllegalArgumentException("مبلغ کارمزد باید بزرگتر از صفر باشد"))
-            }
-            if (feeTransaction.accountId == null) {
-                return Result.failure(IllegalArgumentException("حساب مبدأ برای کارمزد انتخاب نشده است"))
-            }
-            if (feeTransaction.accountId != transferTransaction.accountId) {
-                return Result.failure(IllegalArgumentException("حساب کارمزد باید با حساب مبدأ یکسان باشد"))
-            }
-        }
-
         return try {
+            com.example.domain.validation.TransactionValidator.validateTransferWithOptionalFeeStructure(
+                transferTransaction = transferTransaction,
+                feeTransaction = feeTransaction
+            )
             val result = transactionRepository.insertTransferWithFee(
                 transferTransaction = transferTransaction,
                 feeTransaction = feeTransaction
@@ -102,29 +70,11 @@ class AddTransactionUseCase(
         val targetRepo = repositoryOverride ?: groupExpenseRepository
             ?: return Result.failure(IllegalStateException("مخزن هزینه مشترک پیکربندی نشده است"))
 
-        if (expenseTransaction.type != TransactionType.EXPENSE) {
-            return Result.failure(IllegalArgumentException("نوع تراکنش هزینه مشترک باید هزینه باشد"))
-        }
-        if (expenseTransaction.amount <= 0L) {
-            return Result.failure(IllegalArgumentException("مبلغ باید بزرگتر از صفر باشد"))
-        }
-        if (expenseTransaction.accountId == null) {
-            return Result.failure(IllegalArgumentException("حساب انتخاب نشده است"))
-        }
-        if (shares.isEmpty()) {
-            return Result.failure(IllegalArgumentException("لطفاً حداقل نام یک دوست را برای هزینه مشترک وارد کنید"))
-        }
-        if (shares.any { it.first.isBlank() }) {
-            return Result.failure(IllegalArgumentException("نام تمام افراد در هزینه مشترک باید مشخص باشد"))
-        }
-        if (shares.any { it.second < 0L }) {
-            return Result.failure(IllegalArgumentException("مبلغ سهم افراد نمی‌تواند منفی باشد"))
-        }
-        if (shares.sumOf { it.second } > expenseTransaction.amount) {
-            return Result.failure(IllegalArgumentException("مجموع سهم دوستان نمی‌تواند بیشتر از مبلغ کل هزینه باشد"))
-        }
-
         return try {
+            com.example.domain.validation.TransactionValidator.validateGroupExpenseStructure(
+                expenseTransaction = expenseTransaction,
+                shares = shares
+            )
             val result = targetRepo.saveExpenseWithSharesAtomic(
                 expenseTransaction = expenseTransaction,
                 shareMode = shareMode,

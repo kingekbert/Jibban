@@ -13,14 +13,17 @@ import com.example.data.repository.AccountRepository
 import com.example.data.repository.CategoryRepository
 import com.example.data.repository.GroupExpenseRepository
 import com.example.domain.usecase.AddTransactionUseCase
+import com.example.domain.validation.TransactionValidator
 import com.example.ui.screens.add_transaction.GroupShareInput
 import com.example.util.AmountFormatter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class MatchedDong(
     val shareId: Long,
@@ -76,6 +79,7 @@ class PreConfirmViewModel(
 
     private val _uiState = MutableStateFlow(PreConfirmUiState())
     val uiState: StateFlow<PreConfirmUiState> = _uiState.asStateFlow()
+    private val isSavingGuard = AtomicBoolean(false)
 
     fun initFromItem(item: ScannedSmsItem?) {
         val targetItem = item ?: ScanSmsDataHolder.selectedItem ?: return
@@ -170,28 +174,27 @@ class PreConfirmViewModel(
                 val actualDefaultAccId = if (openAsTransfer && detectedTransfer?.sourceAccount != null) {
                     detectedTransfer.sourceAccount.id
                 } else {
-                    matchedAccount?.id ?: allAccs.firstOrNull()?.id
+                    // Never silently substitute an unrelated account when SMS didn't match one
+                    matchedAccount?.id
                 }
 
                 val defaultToAccId = if (openAsTransfer && detectedTransfer?.destAccount != null) {
                     detectedTransfer.destAccount.id
-                } else if (openAsTransfer && allAccs.size >= 2) {
-                    allAccs.find { it.id != actualDefaultAccId }?.id
                 } else null
 
                 val allCats = try { categoryRepository.allCategories.first() } catch (e: Exception) { emptyList() }
                 val filteredCats = allCats.filter {
-                    when (finalType) {
-                        TransactionType.EXPENSE -> it.type == CategoryType.EXPENSE || it.type == CategoryType.BOTH
-                        TransactionType.INCOME -> it.type == CategoryType.INCOME || it.type == CategoryType.BOTH
-                        else -> true
-                    }
+                    TransactionValidator.isCategoryCompatible(finalType, it.type)
                 }
                 val recentNames = try { groupExpenseRepository.recentPersonNames.first() } catch (e: Exception) { emptyList() }
 
-                val fullText = "$finalNote ${targetItem.rawText}"
-                val guessedCatId = com.example.util.CategoryGuesser.guessCategoryId(fullText, filteredCats)
-                val selectedCatId = guessedCatId ?: filteredCats.firstOrNull()?.id
+                val selectedCatId = if (finalType == TransactionType.TRANSFER) {
+                    null
+                } else {
+                    val fullText = "$finalNote ${targetItem.rawText}"
+                    val guessedCatId = com.example.util.CategoryGuesser.guessCategoryId(fullText, filteredCats)
+                    guessedCatId ?: filteredCats.firstOrNull()?.id
+                }
 
                 _uiState.update {
                     it.copy(
@@ -237,11 +240,18 @@ class PreConfirmViewModel(
     }
 
     fun setSelectedAccount(accountId: Long) {
-        _uiState.update { it.copy(selectedAccountId = accountId) }
+        _uiState.update { current ->
+            val adjustedToId = if (current.selectedToAccountId == accountId) null else current.selectedToAccountId
+            current.copy(
+                selectedAccountId = accountId,
+                selectedToAccountId = adjustedToId,
+                errorMessage = null
+            )
+        }
     }
 
     fun setSelectedToAccount(accountId: Long?) {
-        _uiState.update { it.copy(selectedToAccountId = accountId) }
+        _uiState.update { it.copy(selectedToAccountId = accountId, errorMessage = null) }
     }
 
     fun setTransferFeeAmount(fee: Long) {
@@ -250,9 +260,8 @@ class PreConfirmViewModel(
 
     fun applyDetectedTransfer() {
         val transfer = _uiState.value.detectedTransfer ?: return
-        val allAccs = _uiState.value.accounts
-        val srcAccId = transfer.sourceAccount?.id ?: _uiState.value.selectedAccountId ?: allAccs.firstOrNull()?.id
-        val destAccId = transfer.destAccount?.id ?: allAccs.find { it.id != srcAccId }?.id
+        val srcAccId = transfer.sourceAccount?.id ?: _uiState.value.selectedAccountId
+        val destAccId = transfer.destAccount?.id?.takeIf { it != srcAccId }
 
         _uiState.update {
             it.copy(
@@ -260,15 +269,19 @@ class PreConfirmViewModel(
                 amount = transfer.transferAmount,
                 selectedAccountId = srcAccId,
                 selectedToAccountId = destAccId,
+                categories = emptyList(),
+                selectedCategoryId = null,
                 transferFeeAmount = transfer.feeAmount,
                 smsHash = "${transfer.withdrawalItem.smsHash}|${transfer.depositItem.smsHash}",
-                note = "انتقال از ${transfer.sourceAccount?.name ?: "بانک مبدأ"} به ${transfer.destAccount?.name ?: "بانک مقصد"}"
+                note = "انتقال از ${transfer.sourceAccount?.name ?: "بانک مبدأ"} به ${transfer.destAccount?.name ?: "بانک مقصد"}",
+                isGroupExpenseEnabled = false,
+                errorMessage = null
             )
         }
     }
 
     fun setSelectedCategory(categoryId: Long) {
-        _uiState.update { it.copy(selectedCategoryId = categoryId) }
+        _uiState.update { it.copy(selectedCategoryId = categoryId, errorMessage = null) }
     }
 
     fun setNote(note: String) {
@@ -279,16 +292,12 @@ class PreConfirmViewModel(
         viewModelScope.launch {
             val allCats = categoryRepository.allCategories.first()
             val filteredCats = allCats.filter {
-                when (type) {
-                    TransactionType.EXPENSE -> it.type == CategoryType.EXPENSE || it.type == CategoryType.BOTH
-                    TransactionType.INCOME -> it.type == CategoryType.INCOME || it.type == CategoryType.BOTH
-                    else -> true
-                }
+                TransactionValidator.isCategoryCompatible(type, it.type)
             }
             _uiState.update { current ->
-                val toAcc = if (type == TransactionType.TRANSFER && current.selectedToAccountId == null) {
-                    current.accounts.find { it.id != current.selectedAccountId }?.id
-                } else current.selectedToAccountId
+                val toAcc = if (type == TransactionType.TRANSFER) {
+                    current.selectedToAccountId?.takeIf { it != current.selectedAccountId }
+                } else null
 
                 val defaultNote = if (type == TransactionType.TRANSFER && (current.note.isBlank() || current.note.contains("برداشت") || current.note.contains("واریز"))) {
                     "انتقال بین حساب‌ها"
@@ -299,12 +308,15 @@ class PreConfirmViewModel(
                     selectedToAccountId = toAcc,
                     note = defaultNote,
                     categories = filteredCats,
-                    selectedCategoryId = if (filteredCats.any { c -> c.id == current.selectedCategoryId }) {
+                    selectedCategoryId = if (type == TransactionType.TRANSFER) {
+                        null
+                    } else if (filteredCats.any { c -> c.id == current.selectedCategoryId }) {
                         current.selectedCategoryId
                     } else {
                         filteredCats.firstOrNull()?.id
                     },
-                    isGroupExpenseEnabled = if (type == TransactionType.EXPENSE) current.isGroupExpenseEnabled else false
+                    isGroupExpenseEnabled = if (type == TransactionType.EXPENSE) current.isGroupExpenseEnabled else false,
+                    errorMessage = null
                 )
             }
 
@@ -425,11 +437,11 @@ class PreConfirmViewModel(
         }
 
         if (currentState.transactionType == TransactionType.TRANSFER) {
-            if (accId == null) {
+            if (accId == null || accId <= 0L) {
                 _uiState.update { it.copy(errorMessage = "لطفاً حساب مبدأ را انتخاب کنید") }
                 return
             }
-            if (toAccId == null) {
+            if (toAccId == null || toAccId <= 0L) {
                 _uiState.update { it.copy(errorMessage = "لطفاً حساب مقصد را انتخاب کنید") }
                 return
             }
@@ -438,6 +450,7 @@ class PreConfirmViewModel(
                 return
             }
 
+            if (!isSavingGuard.compareAndSet(false, true)) return
             _uiState.update { it.copy(isSaving = true, errorMessage = null) }
 
             viewModelScope.launch {
@@ -447,6 +460,7 @@ class PreConfirmViewModel(
                         amount = amt,
                         accountId = accId,
                         toAccountId = toAccId,
+                        categoryId = null,
                         date = currentState.dateTimestamp,
                         note = currentState.note.ifBlank { "انتقال بین حساب‌ها" },
                         smsHash = currentState.smsHash.ifBlank { null }
@@ -454,14 +468,18 @@ class PreConfirmViewModel(
 
                     val feeTx = if (currentState.transferFeeAmount > 0L) {
                         val allCats = try { categoryRepository.allCategories.first() } catch (e: Exception) { emptyList() }
-                        val feeCatId = allCats.find {
+                        val expenseCats = allCats.filter {
+                            TransactionValidator.isCategoryCompatible(TransactionType.EXPENSE, it.type)
+                        }
+                        val feeCatId = expenseCats.find {
                             it.name.contains("کارمزد") || it.name.contains("خدمات")
-                        }?.id ?: allCats.firstOrNull()?.id
+                        }?.id ?: expenseCats.firstOrNull()?.id
 
                         TransactionEntity(
                             type = TransactionType.EXPENSE,
                             amount = currentState.transferFeeAmount,
                             accountId = accId,
+                            toAccountId = null,
                             categoryId = feeCatId,
                             date = currentState.dateTimestamp,
                             note = "کارمزد انتقال بین حساب‌ها",
@@ -497,6 +515,8 @@ class PreConfirmViewModel(
                             )
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     _uiState.update {
                         it.copy(
@@ -505,17 +525,24 @@ class PreConfirmViewModel(
                             errorMessage = e.localizedMessage ?: e.message ?: "خطا در ذخیره‌سازی انتقال"
                         )
                     }
+                } finally {
+                    isSavingGuard.set(false)
                 }
             }
             return
         }
 
-        if (accId == null) {
+        if (accId == null || accId <= 0L) {
             _uiState.update { it.copy(errorMessage = "لطفاً حساب را انتخاب کنید") }
             return
         }
-        if (catId == null) {
+        if (catId == null || catId <= 0L) {
             _uiState.update { it.copy(errorMessage = "لطفاً دسته را انتخاب کنید") }
+            return
+        }
+        val selectedCat = currentState.categories.find { it.id == catId }
+        if (selectedCat != null && !TransactionValidator.isCategoryCompatible(currentState.transactionType, selectedCat.type)) {
+            _uiState.update { it.copy(errorMessage = "دسته‌بندی انتخاب‌شده با نوع تراکنش سازگار نیست") }
             return
         }
 
@@ -530,6 +557,10 @@ class PreConfirmViewModel(
                 return
             }
             if (currentState.groupShareMode == GroupExpenseShareMode.CUSTOM) {
+                if (currentState.groupShares.any { it.amount < 0L }) {
+                    _uiState.update { it.copy(errorMessage = "مبلغ سهم افراد نمی‌تواند منفی باشد") }
+                    return
+                }
                 val sumFriendsShares = currentState.groupShares.sumOf { it.amount }
                 if (sumFriendsShares > currentState.amount) {
                     val diff = sumFriendsShares - currentState.amount
@@ -540,6 +571,7 @@ class PreConfirmViewModel(
             }
         }
 
+        if (!isSavingGuard.compareAndSet(false, true)) return
         _uiState.update { it.copy(isSaving = true, errorMessage = null) }
 
         viewModelScope.launch {
@@ -548,6 +580,7 @@ class PreConfirmViewModel(
                     type = currentState.transactionType,
                     amount = amt,
                     accountId = accId,
+                    toAccountId = null,
                     categoryId = catId,
                     date = currentState.dateTimestamp,
                     note = currentState.note.ifBlank { null },
@@ -577,27 +610,28 @@ class PreConfirmViewModel(
 
                 // If Group Expense is enabled for EXPENSE
                 if (currentState.transactionType == TransactionType.EXPENSE && currentState.isGroupExpenseEnabled && currentState.groupShares.isNotEmpty()) {
-                    if (currentState.smsHash.isNotBlank() && addTransactionUseCase.isSmsAlreadyRegistered(currentState.smsHash)) {
-                        _uiState.update {
-                            it.copy(
-                                isSaving = false,
-                                isSavedSuccess = false,
-                                errorMessage = "این پیامک قبلاً ثبت شده است"
-                            )
-                        }
-                        return@launch
-                    }
                     val finalShares = if (currentState.groupShareMode == GroupExpenseShareMode.EQUAL) {
                         recalculateEqualShares(currentState.groupShares, currentState.amount)
                     } else currentState.groupShares
 
-                    groupExpenseRepository.saveExpenseWithShares(
+                    val res = addTransactionUseCase.addGroupExpenseWithShares(
                         expenseTransaction = transaction,
                         shareMode = currentState.groupShareMode,
-                        shares = finalShares.map { it.name to it.amount }
+                        shares = finalShares.map { it.name to it.amount },
+                        repositoryOverride = groupExpenseRepository
                     )
-                    recordSnapshotIfPresent(accId, currentState.dateTimestamp, currentState.smsHash)
-                    _uiState.update { it.copy(isSaving = false, isSavedSuccess = true, errorMessage = null) }
+                    if (res.isSuccess) {
+                        recordSnapshotIfPresent(accId, currentState.dateTimestamp, currentState.smsHash)
+                        _uiState.update { it.copy(isSaving = false, isSavedSuccess = true, errorMessage = null) }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isSaving = false,
+                                isSavedSuccess = false,
+                                errorMessage = res.exceptionOrNull()?.message ?: "خطا در ثبت هزینه مشترک"
+                            )
+                        }
+                    }
                     return@launch
                 }
 
@@ -615,6 +649,8 @@ class PreConfirmViewModel(
                         )
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -623,6 +659,8 @@ class PreConfirmViewModel(
                         errorMessage = e.localizedMessage ?: "خطا در ذخیره‌سازی تراکنش"
                     )
                 }
+            } finally {
+                isSavingGuard.set(false)
             }
         }
     }
@@ -648,26 +686,17 @@ class PreConfirmViewModel(
         if (currentState.isSaving || currentState.isSavedSuccess) {
             return
         }
-        if (currentState.transactionType == TransactionType.TRANSFER) {
-            if (currentState.selectedAccountId == null && currentState.accounts.isNotEmpty()) {
-                _uiState.update { it.copy(selectedAccountId = currentState.accounts.first().id) }
-            }
-            if (_uiState.value.selectedToAccountId == null && currentState.accounts.size > 1) {
-                val srcId = _uiState.value.selectedAccountId
-                val destId = currentState.accounts.find { it.id != srcId }?.id
-                _uiState.update { it.copy(selectedToAccountId = destId) }
-            }
-            saveTransaction()
-            return
-        }
-
-        if (currentState.selectedCategoryId == null && currentState.categories.isNotEmpty()) {
-            val guessed = com.example.util.CategoryGuesser.guessCategoryId("${currentState.note} ${currentState.bankName}", currentState.categories)
+        // Never silently substitute source or destination accounts if none is selected
+        if (currentState.transactionType != TransactionType.TRANSFER &&
+            currentState.selectedCategoryId == null &&
+            currentState.categories.isNotEmpty()
+        ) {
+            val guessed = com.example.util.CategoryGuesser.guessCategoryId(
+                "${currentState.note} ${currentState.bankName}",
+                currentState.categories
+            )
             val finalCatId = guessed ?: currentState.categories.first().id
             _uiState.update { it.copy(selectedCategoryId = finalCatId) }
-        }
-        if (currentState.selectedAccountId == null && currentState.accounts.isNotEmpty()) {
-            _uiState.update { it.copy(selectedAccountId = currentState.accounts.first().id) }
         }
         saveTransaction()
     }

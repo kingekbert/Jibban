@@ -78,6 +78,13 @@ class SmsDeduplicatorTest {
         override suspend fun getAllWithDetailsList(): List<TransactionWithDetails> = emptyList()
         override suspend fun findMatchingTransactions(amount: Long, dayStart: Long, dayEnd: Long): List<TransactionWithDetails> = emptyList()
         override suspend fun countByRecurringAndDate(recurringId: Long, executedForDate: Long): Int = 0
+        override suspend fun getByIdSync(id: Long): TransactionEntity? = currentList().find { it.id == id }
+        override suspend fun deleteLinkedTransferFee(feeSmsHash: String, sourceAccountId: Long): Int {
+            val list = currentList()
+            val before = list.size
+            list.removeAll { it.type == TransactionType.EXPENSE && it.smsHash == feeSmsHash && it.accountId == sourceAccountId }
+            return before - list.size
+        }
         override suspend fun getTransactionsForAccountUpToDate(accountId: Long, date: Long): List<TransactionEntity> = emptyList()
     }
 

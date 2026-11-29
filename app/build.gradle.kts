@@ -68,7 +68,17 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all {
+        val repoUrl = System.getProperty("robolectric.dependency.repo.url")
+        if (!repoUrl.isNullOrBlank()) {
+          it.systemProperty("robolectric.dependency.repo.url", repoUrl)
+        }
+      }
+    }
+  }
   lint {
     abortOnError = true
     checkReleaseBuilds = false

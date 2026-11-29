@@ -55,7 +55,7 @@ class AppModule(private val context: Context) {
     }
 
     val debtRepository: com.example.data.repository.DebtRepository by lazy {
-        com.example.data.repository.DebtRepository(database.debtDao())
+        com.example.data.repository.DebtRepository(database.debtDao(), database)
     }
 
     val smsPatternRepository: com.example.data.repository.SmsPatternRepository by lazy {

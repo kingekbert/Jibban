@@ -23,10 +23,10 @@ interface AccountSmsSenderDao {
     @Query("SELECT * FROM account_sms_senders")
     suspend fun getAllSendersList(): List<AccountSmsSenderEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(sender: AccountSmsSenderEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(senders: List<AccountSmsSenderEntity>)
 
     @Delete

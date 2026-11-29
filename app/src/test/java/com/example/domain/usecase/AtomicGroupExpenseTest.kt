@@ -122,6 +122,14 @@ class AtomicGroupExpenseTest {
             override suspend fun getAllWithDetailsList(): List<TransactionWithDetails> = emptyList()
             override suspend fun findMatchingTransactions(amount: Long, dayStart: Long, dayEnd: Long): List<TransactionWithDetails> = emptyList()
             override suspend fun countByRecurringAndDate(recurringId: Long, executedForDate: Long): Int = 0
+            override suspend fun getByIdSync(id: Long): TransactionEntity? =
+                (stagedTransactions ?: committedTransactions).find { it.id == id }
+            override suspend fun deleteLinkedTransferFee(feeSmsHash: String, sourceAccountId: Long): Int {
+                val target = stagedTransactions ?: committedTransactions
+                val before = target.size
+                target.removeAll { it.type == TransactionType.EXPENSE && it.smsHash == feeSmsHash && it.accountId == sourceAccountId }
+                return before - target.size
+            }
             override suspend fun getTransactionsForAccountUpToDate(accountId: Long, date: Long): List<TransactionEntity> = emptyList()
         }
 
@@ -148,6 +156,17 @@ class AtomicGroupExpenseTest {
             }
 
             override suspend fun updateShare(share: GroupExpenseShareEntity) = Unit
+            override suspend fun unsettleSharesByTransactionId(transactionId: Long): Int {
+                val target = stagedShares ?: committedShares
+                var count = 0
+                for (i in target.indices) {
+                    if (target[i].settledTransactionId == transactionId) {
+                        target[i] = target[i].copy(isSettled = false, settledTransactionId = null)
+                        count++
+                    }
+                }
+                return count
+            }
             override suspend fun deleteGroupExpense(groupExpense: GroupExpenseEntity) = Unit
             override suspend fun deleteByTransactionId(transactionId: Long) {
                 val geTarget = stagedGroupExpenses ?: committedGroupExpenses

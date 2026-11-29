@@ -21,7 +21,7 @@ data class RawCategorySummary(
 
 @Dao
 interface TransactionDao {
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(transaction: TransactionEntity): Long
 
     @Update
@@ -77,6 +77,12 @@ interface TransactionDao {
 
     @Query("SELECT * FROM transactions WHERE id = :id")
     fun getById(id: Long): Flow<TransactionEntity?>
+
+    @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
+    suspend fun getByIdSync(id: Long): TransactionEntity?
+
+    @Query("DELETE FROM transactions WHERE smsHash = :feeSmsHash AND type = 'EXPENSE' AND accountId = :sourceAccountId")
+    suspend fun deleteLinkedTransferFee(feeSmsHash: String, sourceAccountId: Long): Int
 
     @Query("""
         SELECT 

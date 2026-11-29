@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface SavingsGoalDao {
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(goal: SavingsGoalEntity): Long
 
     @Update
@@ -38,8 +38,20 @@ interface SavingsGoalDao {
     @Query("SELECT * FROM savings_goals")
     fun getAllGoalsRaw(): Flow<List<SavingsGoalEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertEntry(entry: SavingsGoalEntryEntity): Long
+
+    @Update
+    suspend fun updateEntry(entry: SavingsGoalEntryEntity)
+
+    @Query("SELECT * FROM savings_goals WHERE id = :id LIMIT 1")
+    suspend fun getGoalByIdSync(id: Long): SavingsGoalEntity?
+
+    @Query("SELECT * FROM savings_goal_entries WHERE transactionId = :transactionId")
+    suspend fun getEntriesByTransactionId(transactionId: Long): List<SavingsGoalEntryEntity>
+
+    @Query("SELECT COALESCE(SUM(CASE WHEN type = 'DEPOSIT' THEN amount ELSE -amount END), 0) FROM savings_goal_entries WHERE goalId = :goalId")
+    suspend fun getNetAmountForGoal(goalId: Long): Long
 
     @Query("SELECT * FROM savings_goal_entries WHERE goalId = :goalId ORDER BY date DESC")
     fun getEntriesForGoal(goalId: Long): Flow<List<SavingsGoalEntryEntity>>

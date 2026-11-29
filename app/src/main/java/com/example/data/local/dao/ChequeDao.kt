@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface ChequeDao {
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(cheque: ChequeEntity): Long
 
     @Update
@@ -28,6 +28,9 @@ interface ChequeDao {
 
     @Query("SELECT * FROM cheques WHERE id = :id")
     fun getById(id: Long): Flow<ChequeEntity?>
+
+    @Query("SELECT * FROM cheques WHERE id = :id LIMIT 1")
+    suspend fun getByIdSync(id: Long): ChequeEntity?
 
     @Query("SELECT * FROM cheques ORDER BY status ASC, dueDate ASC")
     fun getAll(): Flow<List<ChequeEntity>>

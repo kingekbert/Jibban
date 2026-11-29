@@ -81,7 +81,8 @@ object BalanceReconciliationEngine {
                     TransactionType.INCOME -> balance += tx.amount
                     TransactionType.TRANSFER -> balance -= tx.amount
                 }
-            } else if (tx.toAccountId == accountId && tx.type == TransactionType.TRANSFER) {
+            }
+            if (tx.toAccountId == accountId && tx.type == TransactionType.TRANSFER) {
                 balance += tx.amount
             }
         }

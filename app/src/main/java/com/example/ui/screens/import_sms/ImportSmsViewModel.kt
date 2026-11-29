@@ -12,14 +12,17 @@ import com.example.data.repository.AccountRepository
 import com.example.data.repository.CategoryRepository
 import com.example.data.repository.SmsPatternRepository
 import com.example.domain.usecase.AddTransactionUseCase
+import com.example.domain.validation.TransactionValidator
 import com.example.util.ParsedSms
 import com.example.util.SmsParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ImportSmsUiState(
     val smsText: String = "",
@@ -34,6 +37,7 @@ data class ImportSmsUiState(
     val dateTimestamp: Long = System.currentTimeMillis(),
     val accounts: List<AccountEntity> = emptyList(),
     val categories: List<CategoryEntity> = emptyList(),
+    val isSaving: Boolean = false,
     val errorMessage: String? = null,
     val isSavedSuccess: Boolean = false
 )
@@ -48,6 +52,7 @@ class ImportSmsViewModel(
 
     private val _uiState = MutableStateFlow(ImportSmsUiState())
     val uiState: StateFlow<ImportSmsUiState> = _uiState.asStateFlow()
+    private val saveInProgress = AtomicBoolean(false)
 
     init {
         loadData()
@@ -58,9 +63,12 @@ class ImportSmsViewModel(
             launch {
                 accountRepository.allAccounts.collect { accs ->
                     _uiState.update { currentState ->
+                        val validSelected = currentState.selectedAccountId?.takeIf { id ->
+                            accs.any { it.id == id }
+                        }
                         currentState.copy(
                             accounts = accs,
-                            selectedAccountId = currentState.selectedAccountId ?: accs.firstOrNull()?.id
+                            selectedAccountId = validSelected
                         )
                     }
                 }
@@ -74,13 +82,7 @@ class ImportSmsViewModel(
     }
 
     private fun updateFilteredCategories(allCategories: List<CategoryEntity>, type: TransactionType) {
-        val filtered = allCategories.filter {
-            when (type) {
-                TransactionType.EXPENSE -> it.type == CategoryType.EXPENSE || it.type == CategoryType.BOTH
-                TransactionType.INCOME -> it.type == CategoryType.INCOME || it.type == CategoryType.BOTH
-                else -> true
-            }
-        }
+        val filtered = allCategories.filter { TransactionValidator.isCategoryCompatible(type, it.type) }
         _uiState.update { currentState ->
             currentState.copy(
                 categories = filtered,
@@ -174,16 +176,14 @@ class ImportSmsViewModel(
                 }
             }
 
-            val finalAccId = matchedAccount?.id ?: _uiState.value.selectedAccountId ?: allAccs.firstOrNull()?.id
+            // Never silently substitute an arbitrary first account when SMS could not be matched;
+            // only preserve a valid user selection or matched account (or null to require explicit choice).
+            val finalAccId = matchedAccount?.id ?: _uiState.value.selectedAccountId?.takeIf { id ->
+                allAccs.any { it.id == id }
+            }
 
             val allCats = categoryRepository.allCategories.first()
-            val filteredCats = allCats.filter {
-                when (type) {
-                    TransactionType.EXPENSE -> it.type == CategoryType.EXPENSE || it.type == CategoryType.BOTH
-                    TransactionType.INCOME -> it.type == CategoryType.INCOME || it.type == CategoryType.BOTH
-                    else -> true
-                }
-            }
+            val filteredCats = allCats.filter { TransactionValidator.isCategoryCompatible(type, it.type) }
 
             _uiState.update { currentState ->
                 currentState.copy(
@@ -206,13 +206,7 @@ class ImportSmsViewModel(
         viewModelScope.launch {
             val allCats = categoryRepository.allCategories.first()
             _uiState.update { currentState ->
-                val filtered = allCats.filter {
-                    when (type) {
-                        TransactionType.EXPENSE -> it.type == CategoryType.EXPENSE || it.type == CategoryType.BOTH
-                        TransactionType.INCOME -> it.type == CategoryType.INCOME || it.type == CategoryType.BOTH
-                        else -> true
-                    }
-                }
+                val filtered = allCats.filter { TransactionValidator.isCategoryCompatible(type, it.type) }
                 currentState.copy(
                     transactionType = type,
                     categories = filtered,
@@ -248,57 +242,87 @@ class ImportSmsViewModel(
 
     fun saveTransaction() {
         val currentState = _uiState.value
+        if (currentState.transactionType == TransactionType.TRANSFER) {
+            _uiState.update { it.copy(errorMessage = "ثبت انتقال بین حساب‌ها از این صفحه پشتیبانی نمی‌شود") }
+            return
+        }
         if (currentState.amount <= 0L) {
             _uiState.update { it.copy(errorMessage = "مبلغ تراکنش باید بیشتر از صفر باشد") }
             return
         }
 
         val accId = currentState.selectedAccountId
-        if (accId == null || accId <= 0L) {
-            _uiState.update { it.copy(errorMessage = "لطفاً یک حساب انتخاب کنید") }
+        if (accId == null || accId <= 0L || currentState.accounts.none { it.id == accId }) {
+            _uiState.update { it.copy(errorMessage = "لطفاً یک حساب بانکی معتبر انتخاب کنید") }
             return
         }
 
         val catId = currentState.selectedCategoryId
-        if (catId == null || catId <= 0L) {
-            _uiState.update { it.copy(errorMessage = "لطفاً یک دسته‌بندی انتخاب کنید") }
+        val selectedCategory = currentState.categories.find { it.id == catId }
+        if (catId == null || catId <= 0L || selectedCategory == null) {
+            _uiState.update { it.copy(errorMessage = "لطفاً یک دسته‌بندی معتبر انتخاب کنید") }
+            return
+        }
+        if (!TransactionValidator.isCategoryCompatible(currentState.transactionType, selectedCategory.type)) {
+            _uiState.update { it.copy(errorMessage = "دسته‌بندی انتخاب‌شده با نوع تراکنش سازگار نیست") }
             return
         }
 
+        if (!saveInProgress.compareAndSet(false, true)) return
+        _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+
         viewModelScope.launch {
-            val selectedAccount = currentState.accounts.find { it.id == accId }
-            val effectiveAccountIdent = currentState.parsedResult?.accountIdentifier?.takeIf { it.isNotBlank() }
-                ?: selectedAccount?.cardNumber?.takeLast(4)
-                ?: ""
-            val smsHash = if (currentState.smsText.isNotBlank()) {
-                com.example.util.SmsHashUtil.calculateHash(
-                    sender = SharedSmsHolder.sharedSender,
+            try {
+                val selectedAccount = currentState.accounts.find { it.id == accId }
+                val effectiveAccountIdent = currentState.parsedResult?.accountIdentifier?.takeIf { it.isNotBlank() }
+                    ?: selectedAccount?.cardNumber?.takeLast(4)
+                    ?: ""
+                val smsHash = if (currentState.smsText.isNotBlank()) {
+                    com.example.util.SmsHashUtil.calculateHash(
+                        sender = SharedSmsHolder.sharedSender,
+                        amount = currentState.amount,
+                        date = currentState.dateTimestamp,
+                        text = currentState.smsText,
+                        transactionType = currentState.transactionType,
+                        accountIdentifier = effectiveAccountIdent
+                    )
+                } else {
+                    null
+                }
+
+                val transaction = TransactionEntity(
+                    type = currentState.transactionType,
                     amount = currentState.amount,
+                    accountId = accId,
+                    toAccountId = null,
+                    categoryId = catId,
                     date = currentState.dateTimestamp,
-                    text = currentState.smsText,
-                    transactionType = currentState.transactionType,
-                    accountIdentifier = effectiveAccountIdent
+                    note = currentState.note.ifBlank { null },
+                    smsHash = smsHash
                 )
-            } else {
-                null
-            }
 
-            val transaction = TransactionEntity(
-                type = currentState.transactionType,
-                amount = currentState.amount,
-                accountId = accId,
-                toAccountId = null,
-                categoryId = catId,
-                date = currentState.dateTimestamp,
-                note = currentState.note.ifBlank { null },
-                smsHash = smsHash
-            )
-
-            val res = addTransactionUseCase(transaction)
-            if (res.isSuccess) {
-                _uiState.update { it.copy(isSavedSuccess = true) }
-            } else {
-                _uiState.update { it.copy(errorMessage = res.exceptionOrNull()?.message ?: "خطا در ثبت تراکنش") }
+                val res = addTransactionUseCase(transaction)
+                if (res.isSuccess) {
+                    _uiState.update { it.copy(isSaving = false, isSavedSuccess = true) }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isSaving = false,
+                            errorMessage = res.exceptionOrNull()?.message ?: "خطا در ثبت تراکنش"
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        errorMessage = e.message ?: "خطا در ثبت تراکنش"
+                    )
+                }
+            } finally {
+                saveInProgress.set(false)
             }
         }
     }

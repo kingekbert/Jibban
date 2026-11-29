@@ -55,87 +55,120 @@ class RecurringRepository(
         transactionRepository: TransactionRepository
     ): Long = withContext(Dispatchers.IO) {
         try {
-            database.withTransaction {
-                // Fetch fresh recurring state from DB inside transaction
-                val currentRecurring = database.recurringDao().getByIdSync(recurring.id) ?: recurring
-                if (!currentRecurring.isActive && currentRecurring.isInstallment) {
-                    return@withTransaction -1L
-                }
+            com.example.domain.validation.FinancialWriteLock.withWriteLock {
+                database.withTransaction {
+                    // Fetch fresh recurring state from DB inside transaction
+                    val currentRecurring = database.recurringDao().getByIdSync(recurring.id) ?: recurring
+                    if (!currentRecurring.isActive && currentRecurring.isInstallment) {
+                        return@withTransaction -1L
+                    }
 
-                // Prevent duplicate execution atomically inside the transaction
-                val existingCount = database.transactionDao().countByRecurringAndDate(currentRecurring.id, currentRecurring.nextDueDate)
-                if (existingCount > 0) {
-                    return@withTransaction -1L
-                }
+                    // Optimistic concurrency & idempotency guard: if a previous execution already
+                    // advanced nextDueDate past the caller's snapshot, do not execute the next cycle!
+                    if (currentRecurring.nextDueDate != recurring.nextDueDate) {
+                        return@withTransaction -1L
+                    }
 
-                val now = System.currentTimeMillis()
-                val installmentPrefix = if (currentRecurring.isInstallment) {
-                    val totalStr = currentRecurring.totalInstallments?.toString() ?: "نامشخص"
-                    "قسط ${currentRecurring.paidInstallments + 1} از $totalStr: "
-                } else {
-                    "تراکنش دوره‌ای: "
-                }
-                val noteText = (currentRecurring.note ?: "").trim()
-                val finalNote = if (noteText.isNotEmpty()) "$installmentPrefix${currentRecurring.title} - $noteText" else "$installmentPrefix${currentRecurring.title}"
+                    // Prevent duplicate execution atomically inside the transaction
+                    val existingCount = database.transactionDao()
+                        .countByRecurringAndDate(currentRecurring.id, currentRecurring.nextDueDate)
+                    if (existingCount > 0) {
+                        return@withTransaction -1L
+                    }
 
-                // Validate account existence to prevent SQLite foreign key constraint violations
-                val accountDao = database.accountDao()
-                val primaryAccount = accountDao.getAccountById(currentRecurring.accountId)
-                val safeAccountId = if (primaryAccount != null) {
-                    currentRecurring.accountId
-                } else {
-                    accountDao.getFirstAccount()?.id
-                }
+                    if (currentRecurring.amount <= 0L) {
+                        throw com.example.domain.validation.FinancialValidationException(
+                            "مبلغ تراکنش دوره‌ای باید بزرگتر از صفر باشد"
+                        )
+                    }
 
-                val safeToAccountId = if (currentRecurring.type == com.example.data.local.entity.TransactionType.TRANSFER && currentRecurring.toAccountId != null) {
-                    val toAccount = accountDao.getAccountById(currentRecurring.toAccountId)
-                    if (toAccount != null && toAccount.id != safeAccountId) {
-                        currentRecurring.toAccountId
+                    val accountDao = database.accountDao()
+                    val primaryAccount = accountDao.getAccountById(currentRecurring.accountId)
+                        ?: throw com.example.domain.validation.FinancialValidationException(
+                            "حساب مبدأ این تراکنش دوره‌ای وجود ندارد؛ ابتدا حساب معتبر را انتخاب کنید"
+                        )
+
+                    val resolvedToAccountId = if (currentRecurring.type == com.example.data.local.entity.TransactionType.TRANSFER) {
+                        val destId = currentRecurring.toAccountId
+                            ?: throw com.example.domain.validation.FinancialValidationException(
+                                "حساب مقصد برای انتقال دوره‌ای مشخص نشده است"
+                            )
+                        val destAccount = accountDao.getAccountById(destId)
+                            ?: throw com.example.domain.validation.FinancialValidationException(
+                                "حساب مقصد انتقال دوره‌ای وجود ندارد"
+                            )
+                        if (destAccount.id == primaryAccount.id) {
+                            throw com.example.domain.validation.FinancialValidationException(
+                                "حساب مبدأ و مقصد انتقال دوره‌ای نمی‌توانند یکسان باشند"
+                            )
+                        }
+                        destAccount.id
                     } else {
                         null
                     }
-                } else {
-                    null
-                }
 
-                val safeCategoryId = if (currentRecurring.categoryId != null) {
-                    val cat = database.categoryDao().getCategoryById(currentRecurring.categoryId)
-                    cat?.id
-                } else {
-                    null
-                }
+                    val resolvedCategoryId = if (currentRecurring.type == com.example.data.local.entity.TransactionType.TRANSFER) {
+                        null
+                    } else if (currentRecurring.categoryId != null) {
+                        val cat = database.categoryDao().getCategoryById(currentRecurring.categoryId)
+                            ?: throw com.example.domain.validation.FinancialValidationException(
+                                "دسته‌بندی انتخاب‌شده برای تراکنش دوره‌ای وجود ندارد"
+                            )
+                        if (!com.example.domain.validation.TransactionValidator.isCategoryCompatible(currentRecurring.type, cat.type)) {
+                            throw com.example.domain.validation.FinancialValidationException(
+                                "دسته‌بندی «${cat.name}» با نوع تراکنش دوره‌ای سازگار نیست"
+                            )
+                        }
+                        cat.id
+                    } else {
+                        null
+                    }
 
-                // Create transaction with recurringId and executedForDate
-                val tx = TransactionEntity(
-                    type = currentRecurring.type,
-                    amount = currentRecurring.amount,
-                    accountId = safeAccountId,
-                    toAccountId = safeToAccountId,
-                    categoryId = safeCategoryId,
-                    date = now,
-                    note = finalNote,
-                    recurringId = currentRecurring.id,
-                    executedForDate = currentRecurring.nextDueDate
-                )
-                val txId = transactionRepository.insert(tx)
+                    val now = System.currentTimeMillis()
+                    val installmentPrefix = if (currentRecurring.isInstallment) {
+                        val totalStr = currentRecurring.totalInstallments?.toString() ?: "نامشخص"
+                        "قسط ${currentRecurring.paidInstallments + 1} از $totalStr: "
+                    } else {
+                        "تراکنش دوره‌ای: "
+                    }
+                    val noteText = (currentRecurring.note ?: "").trim()
+                    val finalNote = if (noteText.isNotEmpty()) {
+                        "$installmentPrefix${currentRecurring.title} - $noteText"
+                    } else {
+                        "$installmentPrefix${currentRecurring.title}"
+                    }
 
-                // Calculate next state
-                val newPaidCount = currentRecurring.paidInstallments + 1
-                val shouldDeactivate = currentRecurring.isInstallment && 
-                        currentRecurring.totalInstallments != null && 
+                    val tx = TransactionEntity(
+                        type = currentRecurring.type,
+                        amount = currentRecurring.amount,
+                        accountId = primaryAccount.id,
+                        toAccountId = resolvedToAccountId,
+                        categoryId = resolvedCategoryId,
+                        date = now,
+                        note = finalNote,
+                        recurringId = currentRecurring.id,
+                        executedForDate = currentRecurring.nextDueDate
+                    )
+                    val txId = transactionRepository.insert(tx)
+
+                    // Calculate next state
+                    val newPaidCount = currentRecurring.paidInstallments + 1
+                    val shouldDeactivate = currentRecurring.isInstallment &&
+                        currentRecurring.totalInstallments != null &&
                         newPaidCount >= currentRecurring.totalInstallments
 
-                val nextDue = calculateNextDueDate(currentRecurring.nextDueDate, currentRecurring.period)
+                    val nextDue = calculateNextDueDate(currentRecurring.nextDueDate, currentRecurring.period)
 
-                database.recurringDao().updateExecution(
-                    id = currentRecurring.id,
-                    nextDueDate = nextDue,
-                    lastExecutedDate = now,
-                    paidInstallments = newPaidCount,
-                    isActive = !shouldDeactivate
-                )
+                    database.recurringDao().updateExecution(
+                        id = currentRecurring.id,
+                        nextDueDate = nextDue,
+                        lastExecutedDate = now,
+                        paidInstallments = newPaidCount,
+                        isActive = !shouldDeactivate
+                    )
 
-                txId
+                    txId
+                }
             }
         } catch (e: Exception) {
             android.util.Log.e("RecurringRepo", "Error executing recurring transaction ${recurring.id}: ${recurring.title}", e)

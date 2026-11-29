@@ -192,32 +192,21 @@ class DebtsViewModel(
 
     fun settleDebt(debt: DebtEntity, accountId: Long?) {
         viewModelScope.launch {
-            debtRepository.markAsSettled(debt, true)
-            if (accountId != null && transactionRepository != null) {
-                val txType = if (debt.type == DebtType.OWED_TO_ME) {
-                    TransactionType.INCOME
-                } else {
-                    TransactionType.EXPENSE
-                }
-                val notePrefix = if (debt.type == DebtType.OWED_TO_ME) {
-                    "تسویه طلب از ${debt.personName}"
-                } else {
-                    "تسویه بدهی به ${debt.personName}"
-                }
-                val fullNote = if (!debt.note.isNullOrBlank()) "$notePrefix (${debt.note})" else notePrefix
-                transactionRepository.insertTransaction(
-                    TransactionEntity(
-                        type = txType,
-                        amount = debt.amount,
-                        accountId = accountId,
-                        categoryId = null,
-                        date = System.currentTimeMillis(),
-                        note = fullNote
-                    )
+            try {
+                debtRepository.settleDebtWithOptionalTransaction(
+                    debt = debt,
+                    accountId = accountId,
+                    transactionRepository = transactionRepository
                 )
-                _userMessage.value = "تسویه انجام شد و تراکنش در حساب ثبت گردید"
-            } else {
-                _userMessage.value = "به عنوان تسویه‌شده علامت‌گذاری شد"
+                if (accountId != null && transactionRepository != null) {
+                    _userMessage.value = "تسویه انجام شد و تراکنش در حساب ثبت گردید"
+                } else {
+                    _userMessage.value = "به عنوان تسویه‌شده علامت‌گذاری شد"
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _userMessage.value = e.message ?: "خطا در تسویه بدهی/طلب"
             }
         }
     }

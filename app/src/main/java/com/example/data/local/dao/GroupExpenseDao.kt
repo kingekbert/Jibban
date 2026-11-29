@@ -14,10 +14,10 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface GroupExpenseDao {
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertGroupExpense(groupExpense: GroupExpenseEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertShares(shares: List<GroupExpenseShareEntity>): List<Long>
 
     @Update
@@ -28,6 +28,9 @@ interface GroupExpenseDao {
 
     @Query("DELETE FROM group_expenses WHERE transactionId = :transactionId")
     suspend fun deleteByTransactionId(transactionId: Long)
+
+    @Query("UPDATE group_expense_shares SET isSettled = 0, settledTransactionId = NULL WHERE settledTransactionId = :transactionId")
+    suspend fun unsettleSharesByTransactionId(transactionId: Long): Int
 
     @Transaction
     @Query("SELECT * FROM group_expenses ORDER BY createdAt DESC")

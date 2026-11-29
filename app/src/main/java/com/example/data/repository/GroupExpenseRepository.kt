@@ -10,6 +10,9 @@ import com.example.data.local.entity.GroupExpenseShareMode
 import com.example.data.local.entity.TransactionEntity
 import com.example.data.local.entity.TransactionType
 import com.example.data.local.relation.GroupExpenseWithShares
+import com.example.domain.validation.FinancialValidationException
+import com.example.domain.validation.FinancialWriteLock
+import com.example.domain.validation.TransactionValidator
 import com.example.util.SmsHashUtil
 import kotlinx.coroutines.flow.Flow
 
@@ -45,10 +48,12 @@ class GroupExpenseRepository private constructor(
 
     @Suppress("UNCHECKED_CAST")
     private suspend fun <T> runAtomic(block: suspend () -> T): T {
-        return when {
-            transactionRunner != null -> transactionRunner.invoke { block() } as T
-            database != null -> database.withTransaction { block() }
-            else -> throw IllegalStateException("تراکنش اتمیک پایگاه داده پیکربندی نشده است")
+        return FinancialWriteLock.withWriteLock {
+            when {
+                transactionRunner != null -> transactionRunner.invoke { block() } as T
+                database != null -> database.withTransaction { block() }
+                else -> throw IllegalStateException("تراکنش اتمیک پایگاه داده پیکربندی نشده است")
+            }
         }
     }
 
@@ -106,10 +111,30 @@ data class MatchedShareResult(
         shareId: Long,
         incomeTransaction: TransactionEntity
     ): Long {
+        if (incomeTransaction.type != TransactionType.INCOME) {
+            throw FinancialValidationException("تراکنش تسویه دنگ باید از نوع درآمد باشد")
+        }
+        TransactionValidator.validateTransactionStructure(incomeTransaction)
+
         return runAtomic {
+            if (database != null) {
+                TransactionValidator.validateTransactionAgainstDatabase(incomeTransaction, database)
+            }
+            val share = groupExpenseDao.getShareById(shareId)
+                ?: throw FinancialValidationException("سهم مورد نظر یافت نشد")
+            if (share.isSettled) {
+                throw FinancialValidationException("این سهم قبلاً تسویه شده است")
+            }
+
             val smsHash = incomeTransaction.smsHash
-            if (!smsHash.isNullOrBlank() && !SmsHashUtil.isFeeHash(smsHash)) {
-                if (SmsHashUtil.hasHashConflict(smsHash, transactionDao.getAllSmsHashesList())) {
+            if (!smsHash.isNullOrBlank()) {
+                val existingHashes = transactionDao.getAllSmsHashesList()
+                val hasConflict = if (SmsHashUtil.isFeeHash(smsHash)) {
+                    existingHashes.any { it == smsHash }
+                } else {
+                    SmsHashUtil.hasHashConflict(smsHash, existingHashes)
+                }
+                if (hasConflict) {
                     throw DuplicateSmsTransactionException()
                 }
             }
@@ -117,15 +142,12 @@ data class MatchedShareResult(
             if (txId <= 0L) {
                 throw IllegalStateException("خطا در ثبت تراکنش تسویه دنگ")
             }
-            val share = groupExpenseDao.getShareById(shareId)
-            if (share != null) {
-                groupExpenseDao.updateShare(
-                    share.copy(
-                        isSettled = true,
-                        settledTransactionId = txId
-                    )
+            groupExpenseDao.updateShare(
+                share.copy(
+                    isSettled = true,
+                    settledTransactionId = txId
                 )
-            }
+            )
             txId
         }
     }
@@ -140,32 +162,21 @@ data class MatchedShareResult(
         shareMode: GroupExpenseShareMode,
         shares: List<Pair<String, Long>>
     ): GroupExpenseInsertResult {
-        if (expenseTransaction.type != TransactionType.EXPENSE) {
-            throw IllegalArgumentException("نوع تراکنش هزینه مشترک باید هزینه باشد")
-        }
-        if (expenseTransaction.amount <= 0L) {
-            throw IllegalArgumentException("مبلغ هزینه مشترک باید بزرگتر از صفر باشد")
-        }
-        if (expenseTransaction.accountId == null) {
-            throw IllegalArgumentException("حساب انتخاب نشده است")
-        }
-        if (shares.isEmpty()) {
-            throw IllegalArgumentException("حداقل یک سهم برای هزینه مشترک لازم است")
-        }
-        if (shares.any { it.first.isBlank() }) {
-            throw IllegalArgumentException("نام تمام افراد در هزینه مشترک باید مشخص باشد")
-        }
-        if (shares.any { it.second < 0L }) {
-            throw IllegalArgumentException("مبلغ سهم افراد نمی‌تواند منفی باشد")
-        }
-        if (shares.sumOf { it.second } > expenseTransaction.amount) {
-            throw IllegalArgumentException("مجموع سهم دوستان نمی‌تواند بیشتر از مبلغ کل هزینه باشد")
-        }
+        TransactionValidator.validateGroupExpenseStructure(expenseTransaction, shares)
 
         return runAtomic {
+            if (database != null) {
+                TransactionValidator.validateTransactionAgainstDatabase(expenseTransaction, database)
+            }
             val smsHash = expenseTransaction.smsHash
-            if (!smsHash.isNullOrBlank() && !SmsHashUtil.isFeeHash(smsHash)) {
-                if (SmsHashUtil.hasHashConflict(smsHash, transactionDao.getAllSmsHashesList())) {
+            if (!smsHash.isNullOrBlank()) {
+                val existingHashes = transactionDao.getAllSmsHashesList()
+                val hasConflict = if (SmsHashUtil.isFeeHash(smsHash)) {
+                    existingHashes.any { it == smsHash }
+                } else {
+                    SmsHashUtil.hasHashConflict(smsHash, existingHashes)
+                }
+                if (hasConflict) {
                     throw DuplicateSmsTransactionException()
                 }
             }
@@ -314,30 +325,51 @@ data class MatchedShareResult(
         customNote: String? = null
     ) {
         runAtomic {
-            val share = groupExpenseDao.getShareById(shareId) ?: return@runAtomic
-            var createdIncomeId: Long? = null
-
-            if (incomeAccountId != null) {
-                val now = System.currentTimeMillis()
-                val note = customNote ?: "تسویه دنگ ${share.personName}"
-                val incomeTransaction = TransactionEntity(
-                    amount = share.amount,
-                    type = TransactionType.INCOME,
-                    accountId = incomeAccountId,
-                    categoryId = categoryId,
-                    date = now,
-                    note = note
-                )
-                createdIncomeId = transactionDao.insert(incomeTransaction)
-            }
-
-            groupExpenseDao.updateShare(
-                share.copy(
-                    isSettled = true,
-                    settledTransactionId = createdIncomeId
-                )
-            )
+            settleShareInternal(shareId, incomeAccountId, categoryId, customNote)
         }
+    }
+
+    private suspend fun settleShareInternal(
+        shareId: Long,
+        incomeAccountId: Long?,
+        categoryId: Long?,
+        customNote: String?
+    ) {
+        val share = groupExpenseDao.getShareById(shareId)
+            ?: throw FinancialValidationException("سهم مورد نظر یافت نشد")
+        if (share.isSettled) {
+            throw FinancialValidationException("این سهم قبلاً تسویه شده است")
+        }
+        var createdIncomeId: Long? = null
+
+        if (incomeAccountId != null) {
+            if (share.amount <= 0L) {
+                throw FinancialValidationException("مبلغ سهم برای ثبت تراکنش باید بزرگتر از صفر باشد")
+            }
+            val now = System.currentTimeMillis()
+            val note = customNote ?: "تسویه دنگ ${share.personName}"
+            val incomeTransaction = TransactionEntity(
+                amount = share.amount,
+                type = TransactionType.INCOME,
+                accountId = incomeAccountId,
+                categoryId = categoryId,
+                date = now,
+                note = note
+            )
+            if (database != null) {
+                TransactionValidator.validateTransactionAgainstDatabase(incomeTransaction, database)
+            } else {
+                TransactionValidator.validateTransactionStructure(incomeTransaction)
+            }
+            createdIncomeId = transactionDao.insert(incomeTransaction)
+        }
+
+        groupExpenseDao.updateShare(
+            share.copy(
+                isSettled = true,
+                settledTransactionId = createdIncomeId
+            )
+        )
     }
 
     suspend fun unsettleShare(shareId: Long) {
@@ -345,15 +377,17 @@ data class MatchedShareResult(
             val share = groupExpenseDao.getShareById(shareId) ?: return@runAtomic
             val incomeTxId = share.settledTransactionId
             if (incomeTxId != null) {
+                // Unsettle all shares linked to this income transaction before deleting it
+                groupExpenseDao.unsettleSharesByTransactionId(incomeTxId)
                 transactionDao.deleteById(incomeTxId)
-            }
-
-            groupExpenseDao.updateShare(
-                share.copy(
-                    isSettled = false,
-                    settledTransactionId = null
+            } else {
+                groupExpenseDao.updateShare(
+                    share.copy(
+                        isSettled = false,
+                        settledTransactionId = null
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -366,8 +400,17 @@ data class MatchedShareResult(
     ) {
         if (shareIds.isEmpty()) return
         runAtomic {
+            val openShares = shareIds.distinct().mapNotNull { groupExpenseDao.getShareById(it) }
+                .filter { !it.isSettled }
+            if (openShares.isEmpty()) {
+                throw FinancialValidationException("سهم باز معتبری برای تسویه وجود ندارد")
+            }
+
             var createdIncomeId: Long? = null
-            if (incomeAccountId != null && totalAmount > 0) {
+            if (incomeAccountId != null) {
+                if (totalAmount <= 0L) {
+                    throw FinancialValidationException("مبلغ تسویه باید بزرگتر از صفر باشد")
+                }
                 val now = System.currentTimeMillis()
                 val note = customNote ?: "تسویه دنگ‌های مشترک"
                 val incomeTransaction = TransactionEntity(
@@ -378,11 +421,15 @@ data class MatchedShareResult(
                     date = now,
                     note = note
                 )
+                if (database != null) {
+                    TransactionValidator.validateTransactionAgainstDatabase(incomeTransaction, database)
+                } else {
+                    TransactionValidator.validateTransactionStructure(incomeTransaction)
+                }
                 createdIncomeId = transactionDao.insert(incomeTransaction)
             }
 
-            for (shareId in shareIds) {
-                val share = groupExpenseDao.getShareById(shareId) ?: continue
+            for (share in openShares) {
                 groupExpenseDao.updateShare(
                     share.copy(
                         isSettled = true,
@@ -400,15 +447,22 @@ data class MatchedShareResult(
         categoryId: Long? = null,
         customNote: String? = null
     ) {
+        if (settleAmount <= 0L) {
+            throw FinancialValidationException("مبلغ تسویه جزئی باید بزرگتر از صفر باشد")
+        }
         runAtomic {
-            val share = groupExpenseDao.getShareById(shareId) ?: return@runAtomic
+            val share = groupExpenseDao.getShareById(shareId)
+                ?: throw FinancialValidationException("سهم مورد نظر یافت نشد")
+            if (share.isSettled) {
+                throw FinancialValidationException("این سهم قبلاً تسویه شده است")
+            }
             if (settleAmount >= share.amount) {
-                settleShare(shareId, incomeAccountId, categoryId, customNote)
+                settleShareInternal(shareId, incomeAccountId, categoryId, customNote)
                 return@runAtomic
             }
 
             var createdIncomeId: Long? = null
-            if (incomeAccountId != null && settleAmount > 0) {
+            if (incomeAccountId != null) {
                 val now = System.currentTimeMillis()
                 val note = customNote ?: "تسویه جزئی دنگ ${share.personName}"
                 val incomeTransaction = TransactionEntity(
@@ -419,6 +473,11 @@ data class MatchedShareResult(
                     date = now,
                     note = note
                 )
+                if (database != null) {
+                    TransactionValidator.validateTransactionAgainstDatabase(incomeTransaction, database)
+                } else {
+                    TransactionValidator.validateTransactionStructure(incomeTransaction)
+                }
                 createdIncomeId = transactionDao.insert(incomeTransaction)
             }
 
@@ -445,6 +504,12 @@ data class MatchedShareResult(
         categoryId: Long? = null,
         customNote: String? = null
     ) {
+        if (personName.isBlank()) {
+            throw FinancialValidationException("نام شخص برای تسویه مشخص نشده است")
+        }
+        if (amountToSettle <= 0L) {
+            throw FinancialValidationException("مبلغ تسویه باید بزرگتر از صفر باشد")
+        }
         runAtomic {
             val allExpenses = groupExpenseDao.getAllWithSharesList()
             val openSharesWithDate = allExpenses.flatMap { exp ->
@@ -471,8 +536,12 @@ data class MatchedShareResult(
                 }
             }
 
+            if (totalActuallySettled <= 0L) {
+                throw FinancialValidationException("سهم باز معتبری برای این شخص وجود ندارد")
+            }
+
             var createdIncomeId: Long? = null
-            if (incomeAccountId != null && totalActuallySettled > 0) {
+            if (incomeAccountId != null) {
                 val now = System.currentTimeMillis()
                 val note = customNote ?: "تسویه دنگ $personName"
                 val incomeTransaction = TransactionEntity(
@@ -483,6 +552,11 @@ data class MatchedShareResult(
                     date = now,
                     note = note
                 )
+                if (database != null) {
+                    TransactionValidator.validateTransactionAgainstDatabase(incomeTransaction, database)
+                } else {
+                    TransactionValidator.validateTransactionStructure(incomeTransaction)
+                }
                 createdIncomeId = transactionDao.insert(incomeTransaction)
             }
 

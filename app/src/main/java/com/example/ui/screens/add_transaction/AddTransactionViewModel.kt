@@ -269,6 +269,10 @@ class AddTransactionViewModel(
         _uiState.update { it.copy(note = note) }
     }
 
+    fun clearErrorMessage() {
+        _uiState.update { it.copy(errorMessage = null) }
+    }
+
     // --- Group Expense (Dong) Functions ---
     fun setGroupExpenseEnabled(enabled: Boolean) {
         _uiState.update { current ->
@@ -371,6 +375,12 @@ class AddTransactionViewModel(
         }
         if (state.type != TransactionType.TRANSFER && state.selectedCategory == null) {
             _uiState.update { it.copy(errorMessage = "لطفاً دسته‌بندی را انتخاب کنید") }
+            return
+        }
+        if (state.type != TransactionType.TRANSFER && state.selectedCategory != null &&
+            !com.example.domain.validation.TransactionValidator.isCategoryCompatible(state.type, state.selectedCategory.type)
+        ) {
+            _uiState.update { it.copy(errorMessage = "دسته‌بندی انتخاب‌شده با نوع تراکنش سازگار نیست") }
             return
         }
 

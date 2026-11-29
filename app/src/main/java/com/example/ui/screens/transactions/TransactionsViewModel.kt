@@ -391,15 +391,26 @@ class TransactionsViewModel(
     fun deleteTransaction(transaction: TransactionEntity) {
         recentlyDeletedTransaction = transaction
         viewModelScope.launch {
-            transactionRepository.deleteTransaction(transaction)
+            try {
+                transactionRepository.deleteTransaction(transaction)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("TransactionsVM", "Failed to delete transaction ${transaction.id}", e)
+            }
         }
     }
 
     fun undoDelete() {
-        recentlyDeletedTransaction?.let { deleted ->
-            viewModelScope.launch {
-                transactionRepository.insertTransaction(deleted)
-                recentlyDeletedTransaction = null
+        val deleted = recentlyDeletedTransaction ?: return
+        recentlyDeletedTransaction = null
+        viewModelScope.launch {
+            try {
+                transactionRepository.insertTransaction(deleted.copy(id = 0L))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("TransactionsVM", "Failed to undo transaction delete", e)
             }
         }
     }

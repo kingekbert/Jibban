@@ -88,6 +88,14 @@ class AtomicTransferWithFeeTest {
         override suspend fun getAllWithDetailsList(): List<TransactionWithDetails> = emptyList()
         override suspend fun findMatchingTransactions(amount: Long, dayStart: Long, dayEnd: Long): List<TransactionWithDetails> = emptyList()
         override suspend fun countByRecurringAndDate(recurringId: Long, executedForDate: Long): Int = 0
+        override suspend fun getByIdSync(id: Long): TransactionEntity? =
+            (activeStaging ?: committedTransactions).find { it.id == id }
+        override suspend fun deleteLinkedTransferFee(feeSmsHash: String, sourceAccountId: Long): Int {
+            val target = activeStaging ?: committedTransactions
+            val before = target.size
+            target.removeAll { it.type == TransactionType.EXPENSE && it.smsHash == feeSmsHash && it.accountId == sourceAccountId }
+            return before - target.size
+        }
         override suspend fun getTransactionsForAccountUpToDate(accountId: Long, date: Long): List<TransactionEntity> = emptyList()
     }
 

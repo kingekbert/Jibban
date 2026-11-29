@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface DebtDao {
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(debt: DebtEntity): Long
 
     @Update
@@ -29,6 +29,9 @@ interface DebtDao {
 
     @Query("SELECT * FROM debts WHERE id = :id")
     fun getById(id: Long): Flow<DebtEntity?>
+
+    @Query("SELECT * FROM debts WHERE id = :id LIMIT 1")
+    suspend fun getByIdSync(id: Long): DebtEntity?
 
     @Query("SELECT COALESCE(SUM(amount), 0) FROM debts WHERE type = 'OWED_TO_ME' AND isSettled = 0")
     fun getTotalOwedToMe(): Flow<Long>

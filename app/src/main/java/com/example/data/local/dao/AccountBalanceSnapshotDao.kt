@@ -5,6 +5,7 @@ import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 import com.example.data.local.entity.AccountBalanceSnapshotEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -29,11 +30,14 @@ interface AccountBalanceSnapshotDao {
     @Query("SELECT * FROM account_balance_snapshots WHERE accountId = :accountId AND smsHash = :smsHash LIMIT 1")
     suspend fun getByHash(accountId: Long, smsHash: String): AccountBalanceSnapshotEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(snapshot: AccountBalanceSnapshotEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertAll(snapshots: List<AccountBalanceSnapshotEntity>)
+
+    @Update
+    suspend fun update(snapshot: AccountBalanceSnapshotEntity)
 
     @Delete
     suspend fun delete(snapshot: AccountBalanceSnapshotEntity)

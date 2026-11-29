@@ -64,34 +64,46 @@ class ChequeRepository(
         accountId: Long,
         transactionRepository: TransactionRepository
     ) = withContext(Dispatchers.IO) {
-        database.withTransaction {
-            val cheque = chequeDao.getById(chequeId).firstOrNull() ?: return@withTransaction
-            val now = System.currentTimeMillis()
+        if (accountId <= 0L) {
+            throw com.example.domain.validation.FinancialValidationException("حساب معتبر برای پاس کردن چک انتخاب نشده است")
+        }
+        com.example.domain.validation.FinancialWriteLock.withWriteLock {
+            database.withTransaction {
+                val cheque = chequeDao.getByIdSync(chequeId)
+                    ?: throw com.example.domain.validation.FinancialValidationException("چک مورد نظر یافت نشد")
+                if (cheque.status == ChequeStatus.CLEARED) {
+                    throw com.example.domain.validation.FinancialValidationException("این چک قبلاً پاس شده است")
+                }
+                if (cheque.amount <= 0L) {
+                    throw com.example.domain.validation.FinancialValidationException("مبلغ چک باید بزرگتر از صفر باشد")
+                }
 
-            val txType = if (cheque.type == ChequeType.PAYABLE) TransactionType.EXPENSE else TransactionType.INCOME
-            val noteText = if (cheque.type == ChequeType.PAYABLE) {
-                "پاس شدن چک پرداختی: صیاد ${cheque.sayadNumber} به ${cheque.partyName} (${cheque.bankName})"
-            } else {
-                "وصول چک دریافتی: صیاد ${cheque.sayadNumber} از ${cheque.partyName} (${cheque.bankName})"
+                val now = System.currentTimeMillis()
+                val txType = if (cheque.type == ChequeType.PAYABLE) TransactionType.EXPENSE else TransactionType.INCOME
+                val noteText = if (cheque.type == ChequeType.PAYABLE) {
+                    "پاس شدن چک پرداختی: صیاد ${cheque.sayadNumber} به ${cheque.partyName} (${cheque.bankName})"
+                } else {
+                    "وصول چک دریافتی: صیاد ${cheque.sayadNumber} از ${cheque.partyName} (${cheque.bankName})"
+                }
+
+                val tx = TransactionEntity(
+                    type = txType,
+                    amount = cheque.amount,
+                    accountId = accountId,
+                    toAccountId = null,
+                    categoryId = null,
+                    date = now,
+                    note = noteText
+                )
+                transactionRepository.insert(tx)
+
+                val updatedCheque = cheque.copy(
+                    status = ChequeStatus.CLEARED,
+                    accountId = accountId,
+                    clearedDate = now
+                )
+                chequeDao.update(updatedCheque)
             }
-
-            val tx = TransactionEntity(
-                type = txType,
-                amount = cheque.amount,
-                accountId = accountId,
-                toAccountId = null,
-                categoryId = null,
-                date = now,
-                note = noteText
-            )
-            transactionRepository.insert(tx)
-
-            val updatedCheque = cheque.copy(
-                status = ChequeStatus.CLEARED,
-                accountId = accountId,
-                clearedDate = now
-            )
-            chequeDao.update(updatedCheque)
         }
     }
 }

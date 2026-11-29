@@ -137,8 +137,14 @@ object SeedData {
     )
 
     suspend fun insertDefaults(accountDao: AccountDao, categoryDao: CategoryDao) {
-        accountDao.insert(defaultAccount)
-        categoryDao.insertAll(defaultCategories)
+        if (accountDao.getAllAccountsList().isEmpty()) {
+            accountDao.insert(defaultAccount)
+        }
+        val existingCategoryIds = categoryDao.getAll().firstOrNull()?.map { it.id }?.toSet() ?: emptySet()
+        val missingCategories = defaultCategories.filter { it.id !in existingCategoryIds }
+        if (missingCategories.isNotEmpty()) {
+            categoryDao.insertAll(missingCategories)
+        }
     }
 
     suspend fun ensureDebtCategories(categoryDao: CategoryDao) {

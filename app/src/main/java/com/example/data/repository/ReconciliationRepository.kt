@@ -62,14 +62,17 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
         smsHash: String
     ): Long = withContext(Dispatchers.IO) {
         val maxValid = maxValidSnapshotTimestamp()
-        if (balance < 0L || smsHash.isBlank() || smsDate <= 0L || smsDate > maxValid) {
+        if (accountId <= 0L || balance < 0L || smsHash.isBlank() || smsDate <= 0L || smsDate > maxValid) {
+            return@withContext -1L
+        }
+        if (database.accountDao().getAccountById(accountId) == null) {
             return@withContext -1L
         }
         database.accountBalanceSnapshotDao().deleteFutureSnapshotsForAccount(accountId, maxValid)
         val existing = database.accountBalanceSnapshotDao().getByHash(accountId, smsHash)
         if (existing != null) {
             if (existing.balance != balance || existing.smsDate != smsDate) {
-                database.accountBalanceSnapshotDao().insert(
+                database.accountBalanceSnapshotDao().update(
                     existing.copy(balance = balance, smsDate = smsDate)
                 )
             }
@@ -184,34 +187,74 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
         accountId: Long,
         items: List<ScannedSmsItem>
     ): Boolean = withContext(Dispatchers.IO) {
-        if (items.isEmpty()) return@withContext false
-        database.withTransaction {
-            val allCats = database.categoryDao().getAll().first()
-            val defaultIncomeCat = allCats.firstOrNull { it.type == CategoryType.INCOME }
-            val defaultExpenseCat = allCats.firstOrNull { it.type == CategoryType.EXPENSE }
-
-            for (item in items) {
-                val p = item.parsedSms
-                val type = p.transactionType ?: TransactionType.EXPENSE
-                val categoryId = if (type == TransactionType.INCOME) {
-                    defaultIncomeCat?.id ?: 1L
-                } else {
-                    defaultExpenseCat?.id ?: 2L
+        if (items.isEmpty() || accountId <= 0L) return@withContext false
+        var insertedCount = 0
+        com.example.domain.validation.FinancialWriteLock.withWriteLock {
+            database.withTransaction {
+                if (database.accountDao().getAccountById(accountId) == null) {
+                    throw com.example.domain.validation.FinancialValidationException("حساب انتخاب‌شده وجود ندارد")
                 }
+                val allCats = database.categoryDao().getAll().first()
+                val defaultIncomeCat = allCats.firstOrNull {
+                    it.type == CategoryType.INCOME || it.type == CategoryType.BOTH
+                }
+                val defaultExpenseCat = allCats.firstOrNull {
+                    it.type == CategoryType.EXPENSE || it.type == CategoryType.BOTH
+                }
+                val existingHashes = database.transactionDao().getAllSmsHashesList().toMutableList()
 
-                val tx = TransactionEntity(
-                    type = type,
-                    amount = p.amount ?: 0L,
-                    accountId = accountId,
-                    categoryId = categoryId,
-                    date = if (p.date != null && p.date > 0L) p.date else item.date,
-                    note = p.rawDescription ?: "تطبیق مانده حساب",
-                    smsHash = item.smsHash.ifBlank { null }
-                )
-                database.transactionDao().insert(tx)
+                for (item in items) {
+                    val p = item.parsedSms
+                    val amount = p.amount ?: 0L
+                    if (amount <= 0L) {
+                        throw com.example.domain.validation.FinancialValidationException(
+                            "مبلغ یکی از تراکنش‌های پیشنهادی نامعتبر است"
+                        )
+                    }
+                    val type = p.transactionType ?: TransactionType.EXPENSE
+                    if (type == TransactionType.TRANSFER) {
+                        throw com.example.domain.validation.FinancialValidationException(
+                            "تراکنش انتقال باید با مشخص کردن حساب مبدأ و مقصد ثبت شود"
+                        )
+                    }
+                    val cleanHash = item.smsHash.ifBlank { null }
+                    if (!cleanHash.isNullOrBlank() &&
+                        com.example.util.SmsHashUtil.hasHashConflict(cleanHash, existingHashes)
+                    ) {
+                        continue
+                    }
+
+                    val categoryId = if (type == TransactionType.INCOME) {
+                        defaultIncomeCat?.id
+                    } else {
+                        defaultExpenseCat?.id
+                    }
+                    val effectiveDate = when {
+                        p.date != null && p.date > 0L -> p.date
+                        item.date > 0L -> item.date
+                        else -> System.currentTimeMillis()
+                    }
+
+                    val tx = TransactionEntity(
+                        type = type,
+                        amount = amount,
+                        accountId = accountId,
+                        toAccountId = null,
+                        categoryId = categoryId,
+                        date = effectiveDate,
+                        note = p.rawDescription ?: "تطبیق مانده حساب",
+                        smsHash = cleanHash
+                    )
+                    com.example.domain.validation.TransactionValidator.validateTransactionAgainstDatabase(tx, database)
+                    database.transactionDao().insert(tx)
+                    if (!cleanHash.isNullOrBlank()) {
+                        existingHashes.add(cleanHash)
+                    }
+                    insertedCount++
+                }
             }
         }
-        true
+        insertedCount > 0
     }
 
     /**
@@ -223,31 +266,42 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
         feeAmount: Long,
         date: Long
     ): Boolean = withContext(Dispatchers.IO) {
-        if (feeAmount <= 0L) return@withContext false
-        database.withTransaction {
-            val allCats = database.categoryDao().getAll().first()
-            var feeCategory = allCats.find { it.name.contains("کارمزد") || it.name.contains("خدمات بانکی") }
-            if (feeCategory == null) {
-                val newCat = CategoryEntity(
-                    name = "کارمزد",
-                    type = CategoryType.EXPENSE,
-                    icon = "Receipt",
-                    color = 0xFF795548.toInt()
-                )
-                val newId = database.categoryDao().insert(newCat)
-                feeCategory = newCat.copy(id = newId)
-            }
+        if (feeAmount <= 0L || accountId <= 0L) return@withContext false
+        com.example.domain.validation.FinancialWriteLock.withWriteLock {
+            database.withTransaction {
+                if (database.accountDao().getAccountById(accountId) == null) {
+                    throw com.example.domain.validation.FinancialValidationException("حساب انتخاب‌شده وجود ندارد")
+                }
+                val allCats = database.categoryDao().getAll().first()
+                var feeCategory = allCats.find {
+                    (it.type == CategoryType.EXPENSE || it.type == CategoryType.BOTH) &&
+                        (it.name.contains("کارمزد") || it.name.contains("خدمات بانکی"))
+                }
+                if (feeCategory == null) {
+                    val newCat = CategoryEntity(
+                        name = "کارمزد",
+                        type = CategoryType.EXPENSE,
+                        icon = "Receipt",
+                        color = 0xFF795548.toInt()
+                    )
+                    val newId = database.categoryDao().insert(newCat)
+                    feeCategory = newCat.copy(id = newId)
+                }
 
-            val tx = TransactionEntity(
-                type = TransactionType.EXPENSE,
-                amount = feeAmount,
-                accountId = accountId,
-                categoryId = feeCategory.id,
-                date = date,
-                note = "کارمزد بانکی (تطبیق مانده)",
-                smsHash = "reconcile_fee_${accountId}_$date"
-            )
-            database.transactionDao().insert(tx)
+                val effectiveDate = if (date > 0L) date else System.currentTimeMillis()
+                val tx = TransactionEntity(
+                    type = TransactionType.EXPENSE,
+                    amount = feeAmount,
+                    accountId = accountId,
+                    toAccountId = null,
+                    categoryId = feeCategory.id,
+                    date = effectiveDate,
+                    note = "کارمزد بانکی (تطبیق مانده)",
+                    smsHash = "reconcile_fee_${accountId}_$effectiveDate"
+                )
+                com.example.domain.validation.TransactionValidator.validateTransactionAgainstDatabase(tx, database)
+                database.transactionDao().insert(tx)
+            }
         }
         true
     }
@@ -259,12 +313,14 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
         accountId: Long,
         diff: Long
     ): Boolean = withContext(Dispatchers.IO) {
+        var updated = false
         database.withTransaction {
             val account = database.accountDao().getAccountById(accountId) ?: return@withTransaction
             val newInitial = account.initialBalance + diff
             database.accountDao().updateInitialBalance(accountId, newInitial)
+            updated = true
         }
-        true
+        updated
     }
 
     /**
@@ -278,18 +334,23 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
         note: String,
         date: Long
     ): Boolean = withContext(Dispatchers.IO) {
-        if (amount <= 0L) return@withContext false
-        database.withTransaction {
-            val tx = TransactionEntity(
-                type = type,
-                amount = amount,
-                accountId = accountId,
-                categoryId = categoryId,
-                date = date,
-                note = note.ifBlank { "تراکنش اصلاحی تطبیق مانده" },
-                smsHash = "reconcile_adj_${accountId}_$date"
-            )
-            database.transactionDao().insert(tx)
+        if (amount <= 0L || accountId <= 0L || type == TransactionType.TRANSFER) return@withContext false
+        com.example.domain.validation.FinancialWriteLock.withWriteLock {
+            database.withTransaction {
+                val effectiveDate = if (date > 0L) date else System.currentTimeMillis()
+                val tx = TransactionEntity(
+                    type = type,
+                    amount = amount,
+                    accountId = accountId,
+                    toAccountId = null,
+                    categoryId = if (categoryId > 0L) categoryId else null,
+                    date = effectiveDate,
+                    note = note.ifBlank { "تراکنش اصلاحی تطبیق مانده" },
+                    smsHash = "reconcile_adj_${accountId}_$effectiveDate"
+                )
+                com.example.domain.validation.TransactionValidator.validateTransactionAgainstDatabase(tx, database)
+                database.transactionDao().insert(tx)
+            }
         }
         true
     }

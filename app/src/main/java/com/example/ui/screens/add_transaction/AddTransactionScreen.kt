@@ -140,6 +140,7 @@ fun AddTransactionScreen(
     LaunchedEffect(state.errorMessage) {
         state.errorMessage?.let { msg ->
             snackbarHostState.showSnackbar(msg)
+            viewModel.clearErrorMessage()
         }
     }
 

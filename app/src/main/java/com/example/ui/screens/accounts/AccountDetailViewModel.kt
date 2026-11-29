@@ -115,7 +115,8 @@ class AccountDetailViewModel(
                 } else if (t.type == TransactionType.TRANSFER) {
                     expenseSum += t.amount
                 }
-            } else if (t.toAccountId == accountId && t.type == TransactionType.TRANSFER) {
+            }
+            if (t.toAccountId == accountId && t.type == TransactionType.TRANSFER) {
                 incomeSum += t.amount
             }
         }

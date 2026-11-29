@@ -65,15 +65,27 @@ class SavingsGoalsViewModel(
 
     fun deposit(goalId: Long, amount: Long, accountId: Long) {
         viewModelScope.launch {
-            savingsGoalRepository.deposit(goalId, amount, accountId, transactionRepository)
-            _successMessage.value = "واریز به هدف پس‌انداز با موفقیت انجام و از حساب کسر شد"
+            try {
+                savingsGoalRepository.deposit(goalId, amount, accountId, transactionRepository)
+                _successMessage.value = "واریز به هدف پس‌انداز با موفقیت انجام و از حساب کسر شد"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _successMessage.value = e.message ?: "خطا در واریز به هدف پس‌انداز"
+            }
         }
     }
 
     fun withdraw(goalId: Long, amount: Long, accountId: Long) {
         viewModelScope.launch {
-            savingsGoalRepository.withdraw(goalId, amount, accountId, transactionRepository)
-            _successMessage.value = "برداشت از پس‌انداز با موفقیت به حساب بازگردانده شد"
+            try {
+                savingsGoalRepository.withdraw(goalId, amount, accountId, transactionRepository)
+                _successMessage.value = "برداشت از پس‌انداز با موفقیت به حساب بازگردانده شد"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _successMessage.value = e.message ?: "خطا در برداشت از پس‌انداز"
+            }
         }
     }
 

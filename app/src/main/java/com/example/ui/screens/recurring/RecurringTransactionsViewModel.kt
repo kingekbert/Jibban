@@ -118,9 +118,11 @@ class RecurringTransactionsViewModel(
                     _errorMessage.value = "خطا در ثبت تراکنش"
                     onError()
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("RecurringVM", "Failed to execute recurring item ${item.recurring.id}: ${item.recurring.title}", e)
-                _errorMessage.value = "خطا در ثبت تراکنش"
+                _errorMessage.value = e.message ?: "خطا در ثبت تراکنش"
                 onError()
             } finally {
                 _isExecuting.value = false

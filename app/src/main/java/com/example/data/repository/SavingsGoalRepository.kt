@@ -87,36 +87,45 @@ class SavingsGoalRepository(
         accountId: Long,
         transactionRepository: TransactionRepository
     ) = withContext(Dispatchers.IO) {
-        database.withTransaction {
-            val goalWithDetails = savingsGoalDao.getById(goalId).firstOrNull() ?: return@withTransaction
-            val now = System.currentTimeMillis()
+        if (amount <= 0L) {
+            throw com.example.domain.validation.FinancialValidationException("مبلغ واریز به پس‌انداز باید بزرگتر از صفر باشد")
+        }
+        if (accountId <= 0L) {
+            throw com.example.domain.validation.FinancialValidationException("حساب معتبر انتخاب نشده است")
+        }
+        com.example.domain.validation.FinancialWriteLock.withWriteLock {
+            database.withTransaction {
+                val goal = savingsGoalDao.getGoalByIdSync(goalId)
+                    ?: throw com.example.domain.validation.FinancialValidationException("هدف پس‌انداز یافت نشد")
+                val now = System.currentTimeMillis()
 
-            // 1. Register expense transaction from selected account
-            val tx = TransactionEntity(
-                type = TransactionType.EXPENSE,
-                amount = amount,
-                accountId = accountId,
-                toAccountId = null,
-                categoryId = null,
-                date = now,
-                note = "واریز به پس‌انداز: ${goalWithDetails.goal.title}"
-            )
-            val txId = transactionRepository.insert(tx)
+                // 1. Register expense transaction from selected account (validates account existence)
+                val tx = TransactionEntity(
+                    type = TransactionType.EXPENSE,
+                    amount = amount,
+                    accountId = accountId,
+                    toAccountId = null,
+                    categoryId = null,
+                    date = now,
+                    note = "واریز به پس‌انداز: ${goal.title}"
+                )
+                val txId = transactionRepository.insert(tx)
 
-            // 2. Register entry linked to this transaction
-            val entry = SavingsGoalEntryEntity(
-                goalId = goalId,
-                transactionId = txId,
-                amount = amount,
-                type = SavingsEntryType.DEPOSIT,
-                date = now
-            )
-            savingsGoalDao.insertEntry(entry)
+                // 2. Register entry linked to this transaction
+                val entry = SavingsGoalEntryEntity(
+                    goalId = goalId,
+                    transactionId = txId,
+                    amount = amount,
+                    type = SavingsEntryType.DEPOSIT,
+                    date = now
+                )
+                savingsGoalDao.insertEntry(entry)
 
-            // 3. Update completion state
-            val newTotal = goalWithDetails.currentAmount + amount
-            val isCompleted = goalWithDetails.goal.targetAmount > 0 && newTotal >= goalWithDetails.goal.targetAmount
-            savingsGoalDao.updateCompletedStatus(goalId, isCompleted)
+                // 3. Recompute completion state from DB entries
+                val newTotal = savingsGoalDao.getNetAmountForGoal(goalId).coerceAtLeast(0L)
+                val isCompleted = goal.targetAmount > 0 && newTotal >= goal.targetAmount
+                savingsGoalDao.updateCompletedStatus(goalId, isCompleted)
+            }
         }
     }
 
@@ -126,36 +135,45 @@ class SavingsGoalRepository(
         accountId: Long,
         transactionRepository: TransactionRepository
     ) = withContext(Dispatchers.IO) {
-        database.withTransaction {
-            val goalWithDetails = savingsGoalDao.getById(goalId).firstOrNull() ?: return@withTransaction
-            val now = System.currentTimeMillis()
+        if (amount <= 0L) {
+            throw com.example.domain.validation.FinancialValidationException("مبلغ برداشت از پس‌انداز باید بزرگتر از صفر باشد")
+        }
+        if (accountId <= 0L) {
+            throw com.example.domain.validation.FinancialValidationException("حساب معتبر انتخاب نشده است")
+        }
+        com.example.domain.validation.FinancialWriteLock.withWriteLock {
+            database.withTransaction {
+                val goal = savingsGoalDao.getGoalByIdSync(goalId)
+                    ?: throw com.example.domain.validation.FinancialValidationException("هدف پس‌انداز یافت نشد")
+                val now = System.currentTimeMillis()
 
-            // 1. Register income transaction back to selected account
-            val tx = TransactionEntity(
-                type = TransactionType.INCOME,
-                amount = amount,
-                accountId = accountId,
-                toAccountId = null,
-                categoryId = null,
-                date = now,
-                note = "برداشت از پس‌انداز: ${goalWithDetails.goal.title}"
-            )
-            val txId = transactionRepository.insert(tx)
+                // 1. Register income transaction back to selected account (validates account existence)
+                val tx = TransactionEntity(
+                    type = TransactionType.INCOME,
+                    amount = amount,
+                    accountId = accountId,
+                    toAccountId = null,
+                    categoryId = null,
+                    date = now,
+                    note = "برداشت از پس‌انداز: ${goal.title}"
+                )
+                val txId = transactionRepository.insert(tx)
 
-            // 2. Register entry linked to this transaction
-            val entry = SavingsGoalEntryEntity(
-                goalId = goalId,
-                transactionId = txId,
-                amount = amount,
-                type = SavingsEntryType.WITHDRAW,
-                date = now
-            )
-            savingsGoalDao.insertEntry(entry)
+                // 2. Register entry linked to this transaction
+                val entry = SavingsGoalEntryEntity(
+                    goalId = goalId,
+                    transactionId = txId,
+                    amount = amount,
+                    type = SavingsEntryType.WITHDRAW,
+                    date = now
+                )
+                savingsGoalDao.insertEntry(entry)
 
-            // 3. Update completion state
-            val newTotal = (goalWithDetails.currentAmount - amount).coerceAtLeast(0L)
-            val isCompleted = goalWithDetails.goal.targetAmount > 0 && newTotal >= goalWithDetails.goal.targetAmount
-            savingsGoalDao.updateCompletedStatus(goalId, isCompleted)
+                // 3. Recompute completion state from DB entries
+                val newTotal = savingsGoalDao.getNetAmountForGoal(goalId).coerceAtLeast(0L)
+                val isCompleted = goal.targetAmount > 0 && newTotal >= goal.targetAmount
+                savingsGoalDao.updateCompletedStatus(goalId, isCompleted)
+            }
         }
     }
 }

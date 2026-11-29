@@ -13,12 +13,15 @@ import com.example.data.repository.AccountRepository
 import com.example.data.repository.CategoryRepository
 import com.example.data.repository.GroupExpenseRepository
 import com.example.data.repository.TransactionRepository
+import com.example.domain.validation.TransactionValidator
 import com.example.util.AmountFormatter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class EditTransactionUiState(
     val transactionId: Long = 0L,
@@ -56,6 +59,7 @@ class EditTransactionViewModel(
     private val _uiState = MutableStateFlow(EditTransactionUiState(transactionId = transactionId))
     val uiState: StateFlow<EditTransactionUiState> = _uiState.asStateFlow()
 
+    private val isActionGuard = AtomicBoolean(false)
     private var loadedTransaction: TransactionEntity? = null
     private var hadInitialGroupExpense: Boolean = false
 
@@ -127,13 +131,27 @@ class EditTransactionViewModel(
         viewModelScope.launch {
             val allCats = categoryRepository.allCategories.firstOrNull() ?: emptyList()
             val filtered = filterCategories(allCats, type)
-            val selectedCat = filtered.find { it.id == _uiState.value.selectedCategory?.id } ?: filtered.firstOrNull()
+            val current = _uiState.value
+            val selectedCat = if (type == TransactionType.TRANSFER) {
+                null
+            } else {
+                filtered.find { it.id == current.selectedCategory?.id } ?: filtered.firstOrNull()
+            }
+            val resolvedToAccount = if (type == TransactionType.TRANSFER &&
+                current.selectedToAccount?.id == current.selectedAccount?.id
+            ) {
+                current.accounts.firstOrNull { it.id != current.selectedAccount?.id }
+            } else {
+                current.selectedToAccount
+            }
 
-            _uiState.value = _uiState.value.copy(
+            _uiState.value = current.copy(
                 type = type,
                 categories = filtered,
                 selectedCategory = selectedCat,
-                isGroupExpenseEnabled = if (type == TransactionType.EXPENSE) _uiState.value.isGroupExpenseEnabled else false
+                selectedToAccount = resolvedToAccount,
+                isGroupExpenseEnabled = if (type == TransactionType.EXPENSE) current.isGroupExpenseEnabled else false,
+                errorMessage = null
             )
         }
     }
@@ -153,11 +171,21 @@ class EditTransactionViewModel(
     }
 
     fun setSelectedAccount(account: AccountEntity) {
-        _uiState.value = _uiState.value.copy(selectedAccount = account)
+        val current = _uiState.value
+        val adjustedToAccount = if (current.selectedToAccount?.id == account.id) {
+            null
+        } else {
+            current.selectedToAccount
+        }
+        _uiState.value = current.copy(
+            selectedAccount = account,
+            selectedToAccount = adjustedToAccount,
+            errorMessage = null
+        )
     }
 
     fun setSelectedToAccount(account: AccountEntity) {
-        _uiState.value = _uiState.value.copy(selectedToAccount = account)
+        _uiState.value = _uiState.value.copy(selectedToAccount = account, errorMessage = null)
     }
 
     fun swapTransferAccounts() {
@@ -293,147 +321,192 @@ class EditTransactionViewModel(
     }
 
     fun deleteTransaction() {
-        val tx = loadedTransaction ?: return
+        val tx = loadedTransaction
+        if (tx == null) {
+            _uiState.value = _uiState.value.copy(errorMessage = "تراکنش برای حذف یافت نشد")
+            return
+        }
+        if (!isActionGuard.compareAndSet(false, true)) return
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null)
-            transactionRepository.deleteTransaction(tx)
-            _uiState.value = _uiState.value.copy(isLoading = false, isSuccess = true)
+            try {
+                transactionRepository.deleteTransaction(tx)
+                _uiState.value = _uiState.value.copy(isLoading = false, isSuccess = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    errorMessage = e.message ?: "خطا در حذف تراکنش"
+                )
+            } finally {
+                isActionGuard.set(false)
+            }
         }
     }
 
     fun saveTransaction() {
         val state = _uiState.value
-        if (state.amount <= 0L) {
-            _uiState.value = state.copy(errorMessage = "لطفاً مبلغ معتبری وارد کنید")
-            return
-        }
-        if (state.selectedAccount == null) {
-            _uiState.value = state.copy(errorMessage = "لطفاً حساب مبدأ را انتخاب کنید")
-            return
-        }
-        if (state.type == TransactionType.TRANSFER && state.selectedToAccount == null) {
-            _uiState.value = state.copy(errorMessage = "لطفاً حساب مقصد را انتخاب کنید")
-            return
-        }
-        if (state.type == TransactionType.TRANSFER && state.selectedAccount.id == state.selectedToAccount?.id) {
-            _uiState.value = state.copy(errorMessage = "حساب مبدأ و مقصد نمی‌توانند یکسان باشند")
-            return
-        }
-        if (state.type != TransactionType.TRANSFER && state.selectedCategory == null) {
-            _uiState.value = state.copy(errorMessage = "لطفاً دسته‌بندی را انتخاب کنید")
+        if (state.isLoading || state.isSuccess) return
+        val base = loadedTransaction
+        if (base == null) {
+            _uiState.value = state.copy(errorMessage = "تراکنش برای ویرایش یافت نشد")
             return
         }
 
-        val isGroupExpense = state.type == TransactionType.EXPENSE && state.isGroupExpenseEnabled
-        if (isGroupExpense) {
-            if (state.groupShares.isEmpty()) {
-                _uiState.value = state.copy(errorMessage = "لطفاً حداقل نام یک دوست را برای هزینه مشترک وارد کنید")
-                return
-            }
-            if (state.groupShares.any { it.name.isBlank() }) {
-                _uiState.value = state.copy(errorMessage = "نام تمام افراد در هزینه مشترک باید مشخص باشد")
-                return
-            }
-            if (state.groupShareMode == GroupExpenseShareMode.CUSTOM) {
-                if (state.groupShares.any { it.amount < 0L }) {
-                    _uiState.value = state.copy(errorMessage = "مبلغ سهم افراد نمی‌تواند منفی باشد")
-                    return
-                }
-                val sumFriendsShares = state.groupShares.sumOf { it.amount }
-                if (sumFriendsShares > state.amount) {
-                    val diff = sumFriendsShares - state.amount
-                    val diffText = AmountFormatter.formatAmountWithCurrency(diff)
-                    _uiState.value = state.copy(errorMessage = "مجموع سهم دوستان بیشتر از کل مبلغ هزینه است ($diffText مازاد)")
-                    return
-                }
-            }
+        val validationError = validateFormState(state, validateGroupExpense = true)
+        if (validationError != null) {
+            _uiState.value = state.copy(errorMessage = validationError)
+            return
         }
+
+        val selectedAcc = state.selectedAccount ?: return
+        val isGroupExpense = state.type == TransactionType.EXPENSE && state.isGroupExpenseEnabled
+
+        if (!isActionGuard.compareAndSet(false, true)) return
+        _uiState.value = state.copy(isLoading = true, errorMessage = null)
 
         viewModelScope.launch {
-            _uiState.value = state.copy(isLoading = true, errorMessage = null)
+            try {
+                val finalTimestamp = com.example.util.DateFormatter.combineDateAndTime(
+                    state.dateTimestamp,
+                    state.selectedHour,
+                    state.selectedMinute
+                )
 
-            val finalTimestamp = com.example.util.DateFormatter.combineDateAndTime(
-                state.dateTimestamp,
-                state.selectedHour,
-                state.selectedMinute
-            )
-
-            val base = loadedTransaction
-            val updatedTransaction = if (base != null) {
-                base.copy(
+                val updatedTransaction = base.copy(
                     type = state.type,
                     amount = state.amount,
-                    accountId = state.selectedAccount.id,
+                    accountId = selectedAcc.id,
                     toAccountId = if (state.type == TransactionType.TRANSFER) state.selectedToAccount?.id else null,
                     categoryId = if (state.type != TransactionType.TRANSFER) state.selectedCategory?.id else null,
                     date = finalTimestamp,
                     note = state.note.ifBlank { null },
                     isBookmarked = state.isBookmarked
                 )
-            } else {
-                TransactionEntity(
-                    id = state.transactionId,
-                    type = state.type,
-                    amount = state.amount,
-                    accountId = state.selectedAccount.id,
-                    toAccountId = if (state.type == TransactionType.TRANSFER) state.selectedToAccount?.id else null,
-                    categoryId = if (state.type != TransactionType.TRANSFER) state.selectedCategory?.id else null,
-                    date = finalTimestamp,
-                    note = state.note.ifBlank { null },
-                    createdAt = System.currentTimeMillis(),
-                    isBookmarked = state.isBookmarked
-                )
-            }
 
-            transactionRepository.updateTransaction(updatedTransaction)
-
-            if (isGroupExpense) {
-                val finalShares = if (state.groupShareMode == GroupExpenseShareMode.EQUAL) {
-                    recalculateEqualShares(state.groupShares, state.amount)
+                val finalShares = if (isGroupExpense) {
+                    if (state.groupShareMode == GroupExpenseShareMode.EQUAL) {
+                        recalculateEqualShares(state.groupShares, state.amount)
+                    } else {
+                        state.groupShares
+                    }.map { it.name to it.amount }
                 } else {
-                    state.groupShares
+                    emptyList()
                 }
-                groupExpenseRepository.updateGroupExpensePreservingSettlements(
-                    transactionId = state.transactionId,
-                    shareMode = state.groupShareMode,
-                    shares = finalShares.map { it.name to it.amount }
-                )
-            } else if (hadInitialGroupExpense) {
-                groupExpenseRepository.deleteGroupExpenseByTransaction(state.transactionId)
-            }
 
-            _uiState.value = _uiState.value.copy(isLoading = false, isSuccess = true)
+                transactionRepository.updateTransactionWithGroupExpense(
+                    transaction = updatedTransaction,
+                    isGroupExpense = isGroupExpense,
+                    shareMode = state.groupShareMode,
+                    shares = finalShares
+                )
+
+                loadedTransaction = updatedTransaction
+                hadInitialGroupExpense = isGroupExpense
+                _uiState.value = _uiState.value.copy(isLoading = false, isSuccess = true, errorMessage = null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    isSuccess = false,
+                    errorMessage = e.message ?: "خطا در ویرایش تراکنش"
+                )
+            } finally {
+                isActionGuard.set(false)
+            }
         }
     }
 
     fun duplicateAsNew() {
         val state = _uiState.value
-        if (state.amount <= 0L) {
-            _uiState.value = state.copy(errorMessage = "مبلغ باید بیشتر از صفر باشد")
+        if (state.isLoading || state.isSuccess) return
+
+        val validationError = validateFormState(state, validateGroupExpense = false)
+        if (validationError != null) {
+            _uiState.value = state.copy(errorMessage = validationError)
             return
         }
-        val acc = state.selectedAccount
-        if (acc == null) {
-            _uiState.value = state.copy(errorMessage = "لطفاً حساب را انتخاب کنید")
-            return
-        }
+        val acc = state.selectedAccount ?: return
+
+        if (!isActionGuard.compareAndSet(false, true)) return
+        _uiState.value = state.copy(isLoading = true, errorMessage = null)
 
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true)
-            val now = System.currentTimeMillis()
-            val newTx = TransactionEntity(
-                type = state.type,
-                amount = state.amount,
-                accountId = acc.id,
-                toAccountId = if (state.type == TransactionType.TRANSFER) state.selectedToAccount?.id else null,
-                categoryId = if (state.type != TransactionType.TRANSFER) state.selectedCategory?.id else null,
-                date = now,
-                note = state.note.ifBlank { null },
-                createdAt = now
-            )
-            transactionRepository.insertTransaction(newTx)
-            _uiState.value = _uiState.value.copy(isLoading = false, isSuccess = true)
+            try {
+                val now = System.currentTimeMillis()
+                val newTx = TransactionEntity(
+                    type = state.type,
+                    amount = state.amount,
+                    accountId = acc.id,
+                    toAccountId = if (state.type == TransactionType.TRANSFER) state.selectedToAccount?.id else null,
+                    categoryId = if (state.type != TransactionType.TRANSFER) state.selectedCategory?.id else null,
+                    date = now,
+                    note = state.note.ifBlank { null },
+                    createdAt = now
+                )
+                transactionRepository.insertTransaction(newTx)
+                _uiState.value = _uiState.value.copy(isLoading = false, isSuccess = true, errorMessage = null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    isSuccess = false,
+                    errorMessage = e.message ?: "خطا در تکرار تراکنش"
+                )
+            } finally {
+                isActionGuard.set(false)
+            }
         }
+    }
+
+    private fun validateFormState(
+        state: EditTransactionUiState,
+        validateGroupExpense: Boolean
+    ): String? {
+        if (state.amount <= 0L) {
+            return "لطفاً مبلغ معتبری وارد کنید"
+        }
+        if (state.selectedAccount == null) {
+            return "لطفاً حساب مبدأ را انتخاب کنید"
+        }
+        if (state.type == TransactionType.TRANSFER) {
+            if (state.selectedToAccount == null) {
+                return "لطفاً حساب مقصد را انتخاب کنید"
+            }
+            if (state.selectedAccount.id == state.selectedToAccount.id) {
+                return "حساب مبدأ و مقصد نمی‌توانند یکسان باشند"
+            }
+        } else {
+            val cat = state.selectedCategory
+                ?: return "لطفاً دسته‌بندی را انتخاب کنید"
+            if (!TransactionValidator.isCategoryCompatible(state.type, cat.type)) {
+                return "دسته‌بندی انتخاب‌شده با نوع تراکنش سازگار نیست"
+            }
+        }
+
+        if (validateGroupExpense && state.type == TransactionType.EXPENSE && state.isGroupExpenseEnabled) {
+            if (state.groupShares.isEmpty()) {
+                return "لطفاً حداقل نام یک دوست را برای هزینه مشترک وارد کنید"
+            }
+            if (state.groupShares.any { it.name.isBlank() }) {
+                return "نام تمام افراد در هزینه مشترک باید مشخص باشد"
+            }
+            if (state.groupShareMode == GroupExpenseShareMode.CUSTOM) {
+                if (state.groupShares.any { it.amount < 0L }) {
+                    return "مبلغ سهم افراد نمی‌تواند منفی باشد"
+                }
+                val sumFriendsShares = state.groupShares.sumOf { it.amount }
+                if (sumFriendsShares > state.amount) {
+                    val diff = sumFriendsShares - state.amount
+                    val diffText = AmountFormatter.formatAmountWithCurrency(diff)
+                    return "مجموع سهم دوستان بیشتر از کل مبلغ هزینه است ($diffText مازاد)"
+                }
+            }
+        }
+        return null
     }
 
     private fun filterCategories(categories: List<CategoryEntity>, type: TransactionType): List<CategoryEntity> {
