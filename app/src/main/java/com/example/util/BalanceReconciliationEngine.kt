@@ -62,6 +62,7 @@ object BalanceReconciliationEngine {
 
     const val DEFAULT_BANK_FEE_MAX_AMOUNT = 100_000L // 100,000 Rials (~10,000 Tomans)
     const val DEFAULT_BANK_FEE_PERCENT = 0.02 // 2% of bank balance
+    const val ABSOLUTE_BANK_FEE_CEILING = 300_000L // 300,000 Rials (~30,000 Tomans) hard cap
 
     /**
      * Calculates the app balance at a specific point in time (smsDate).
@@ -106,20 +107,23 @@ object BalanceReconciliationEngine {
     /**
      * Computes the signed impact of a candidate SMS on the account balance.
      * Income adds to app balance, Expense subtracts from app balance.
+     * Returns 0L for invalid amounts or non-EXPENSE/INCOME types.
      */
     fun getCandidateSignedEffect(item: ScannedSmsItem): Long {
-        val amount = item.parsedSms.amount ?: 0L
+        val amount = item.parsedSms.amount ?: return 0L
+        if (amount <= 0L) return 0L
         return when (item.parsedSms.transactionType) {
             TransactionType.INCOME -> amount
             TransactionType.EXPENSE -> -amount
-            else -> -amount // Default assumption is expense for bank transactions
+            else -> 0L
         }
     }
 
     /**
-     * Bounded subset-sum search: Finds a combination of up to 3 candidate SMS
-     * whose net signed impact equals targetDiff.
-     * Returns the smallest matching subset (size 1 first, then 2, then 3).
+     * Bounded, ambiguity-safe subset-sum search: Finds a UNIQUE combination of up to 3 valid,
+     * unregistered candidate SMS whose net signed impact equals targetDiff.
+     * Returns the smallest unambiguous matching subset (size 1 first, then 2, then 3).
+     * Returns null if multiple distinct subsets of the same minimal size match targetDiff.
      */
     fun findSubsetSumCandidates(
         candidates: List<ScannedSmsItem>,
@@ -128,33 +132,42 @@ object BalanceReconciliationEngine {
     ): List<ScannedSmsItem>? {
         if (targetDiff == 0L || candidates.isEmpty()) return null
 
-        // 1. Single candidate match (size 1)
-        for (candidate in candidates) {
-            if (getCandidateSignedEffect(candidate) == targetDiff) {
-                return listOf(candidate)
-            }
+        val validCandidates = candidates.filter { item ->
+            !item.isRegistered &&
+                (item.parsedSms.amount ?: 0L) > 0L &&
+                (item.parsedSms.transactionType == TransactionType.EXPENSE ||
+                    item.parsedSms.transactionType == TransactionType.INCOME)
         }
+        if (validCandidates.isEmpty()) return null
+
+        // 1. Single candidate match (size 1) — must be unambiguous
+        val size1Matches = validCandidates.filter { getCandidateSignedEffect(it) == targetDiff }
+        if (size1Matches.size == 1) return listOf(size1Matches.single())
+        if (size1Matches.size > 1) return null
 
         if (maxSubsetSize < 2) return null
 
-        // 2. Pair match (size 2)
-        val n = candidates.size
+        // 2. Pair match (size 2) — must be unambiguous
+        val n = validCandidates.size
+        var foundPair: List<ScannedSmsItem>? = null
         for (i in 0 until n) {
-            val effI = getCandidateSignedEffect(candidates[i])
+            val effI = getCandidateSignedEffect(validCandidates[i])
             for (j in i + 1 until n) {
-                val effJ = getCandidateSignedEffect(candidates[j])
+                val effJ = getCandidateSignedEffect(validCandidates[j])
                 if (effI + effJ == targetDiff) {
-                    return listOf(candidates[i], candidates[j])
+                    if (foundPair != null) return null // Ambiguous pair match
+                    foundPair = listOf(validCandidates[i], validCandidates[j])
                 }
             }
         }
+        if (foundPair != null) return foundPair
 
         if (maxSubsetSize < 3) return null
 
-        // 3. Triplet match (size 3)
-        // Cap pool size to prevent excessive combinations if candidate list is large
-        val boundedPool = if (n > 30) candidates.take(30) else candidates
+        // 3. Triplet match (size 3) — capped pool, must be unambiguous
+        val boundedPool = if (n > 30) validCandidates.take(30) else validCandidates
         val boundedSize = boundedPool.size
+        var foundTriplet: List<ScannedSmsItem>? = null
         for (i in 0 until boundedSize) {
             val effI = getCandidateSignedEffect(boundedPool[i])
             for (j in i + 1 until boundedSize) {
@@ -162,30 +175,36 @@ object BalanceReconciliationEngine {
                 for (k in j + 1 until boundedSize) {
                     val effK = getCandidateSignedEffect(boundedPool[k])
                     if (effI + effJ + effK == targetDiff) {
-                        return listOf(boundedPool[i], boundedPool[j], boundedPool[k])
+                        if (foundTriplet != null) return null // Ambiguous triplet match
+                        foundTriplet = listOf(boundedPool[i], boundedPool[j], boundedPool[k])
                     }
                 }
             }
         }
 
-        return null
+        return foundTriplet
     }
 
     /**
      * Bank fee detection:
      * App balance is higher than bank balance (diff < 0), no candidate matched,
-     * and |diff| is below threshold (e.g. <= 100,000 Rials or < 2% of bank balance).
+     * and |diff| is below threshold (<= maxFeeAmount, OR <= maxFeePercent of bankBalance capped at
+     * [absoluteFeeCeiling] so large discrepancies on high-balance accounts are never misclassified as fees).
      */
     fun isBankFee(
         diff: Long,
         bankBalance: Long,
         maxFeeAmount: Long = DEFAULT_BANK_FEE_MAX_AMOUNT,
-        maxFeePercent: Double = DEFAULT_BANK_FEE_PERCENT
+        maxFeePercent: Double = DEFAULT_BANK_FEE_PERCENT,
+        absoluteFeeCeiling: Long = ABSOLUTE_BANK_FEE_CEILING
     ): Boolean {
-        if (diff >= 0) return false
+        if (diff >= 0L) return false
         val absDiff = abs(diff)
         if (absDiff <= maxFeeAmount) return true
-        if (bankBalance > 0 && absDiff.toDouble() <= (bankBalance * maxFeePercent)) return true
+        val effectiveCeiling = maxOf(maxFeeAmount, absoluteFeeCeiling)
+        if (bankBalance > 0L && absDiff <= effectiveCeiling && absDiff.toDouble() <= (bankBalance * maxFeePercent)) {
+            return true
+        }
         return false
     }
 

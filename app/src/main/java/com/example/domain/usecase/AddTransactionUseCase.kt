@@ -20,14 +20,20 @@ class AddTransactionUseCase(
     private val debtRepository: DebtRepository? = null,
     private val groupExpenseRepository: GroupExpenseRepository? = null
 ) {
-    suspend fun isSmsAlreadyRegistered(smsHash: String?): Boolean {
-        return transactionRepository.isSmsHashRegistered(smsHash)
+    suspend fun isSmsAlreadyRegistered(
+        smsHash: String?,
+        alternateSmsHashes: Set<String> = emptySet()
+    ): Boolean {
+        return transactionRepository.isSmsHashRegistered(smsHash, alternateSmsHashes)
     }
 
-    suspend operator fun invoke(transaction: TransactionEntity): Result<Long> {
+    suspend operator fun invoke(
+        transaction: TransactionEntity,
+        alternateSmsHashes: Set<String> = emptySet()
+    ): Result<Long> {
         return try {
             com.example.domain.validation.TransactionValidator.validateTransactionStructure(transaction)
-            val id = transactionRepository.insertTransaction(transaction)
+            val id = transactionRepository.insertTransaction(transaction, alternateSmsHashes)
 
             // When TransactionRepository has a FinTrackDatabase, auto-debt sync already ran
             // atomically inside the same Room transaction. Only fall back for non-DB unit mocks.
@@ -45,7 +51,8 @@ class AddTransactionUseCase(
 
     suspend fun addTransferWithOptionalFee(
         transferTransaction: TransactionEntity,
-        feeTransaction: TransactionEntity? = null
+        feeTransaction: TransactionEntity? = null,
+        alternateSmsHashes: Set<String> = emptySet()
     ): Result<TransferInsertResult> {
         return try {
             com.example.domain.validation.TransactionValidator.validateTransferWithOptionalFeeStructure(
@@ -54,7 +61,8 @@ class AddTransactionUseCase(
             )
             val result = transactionRepository.insertTransferWithFee(
                 transferTransaction = transferTransaction,
-                feeTransaction = feeTransaction
+                feeTransaction = feeTransaction,
+                alternateSmsHashes = alternateSmsHashes
             )
             Result.success(result)
         } catch (e: CancellationException) {
@@ -68,7 +76,8 @@ class AddTransactionUseCase(
         expenseTransaction: TransactionEntity,
         shareMode: GroupExpenseShareMode,
         shares: List<Pair<String, Long>>,
-        repositoryOverride: GroupExpenseRepository? = null
+        repositoryOverride: GroupExpenseRepository? = null,
+        alternateSmsHashes: Set<String> = emptySet()
     ): Result<GroupExpenseInsertResult> {
         val targetRepo = repositoryOverride ?: groupExpenseRepository
             ?: return Result.failure(IllegalStateException("مخزن هزینه مشترک پیکربندی نشده است"))
@@ -81,7 +90,8 @@ class AddTransactionUseCase(
             val result = targetRepo.saveExpenseWithSharesAtomic(
                 expenseTransaction = expenseTransaction,
                 shareMode = shareMode,
-                shares = shares
+                shares = shares,
+                alternateSmsHashes = alternateSmsHashes
             )
             if (!targetRepo.handlesAtomicDebtSync) {
                 syncDebtLoanFallback(result.transactionId, expenseTransaction)

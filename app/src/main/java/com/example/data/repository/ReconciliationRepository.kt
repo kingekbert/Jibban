@@ -61,30 +61,54 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
         balance: Long,
         smsHash: String
     ): Long = withContext(Dispatchers.IO) {
+        val normalizedHash = com.example.util.SmsHashUtil.normalizeSmsHash(smsHash)
+            ?: return@withContext -1L
         val maxValid = maxValidSnapshotTimestamp()
-        if (accountId <= 0L || balance < 0L || smsHash.isBlank() || smsDate <= 0L || smsDate > maxValid) {
+        if (accountId <= 0L ||
+            balance < 0L ||
+            smsDate < com.example.util.PatternMatcher.MIN_VALID_SMS_TIMESTAMP_MS ||
+            smsDate > maxValid
+        ) {
             return@withContext -1L
         }
-        if (database.accountDao().getAccountById(accountId) == null) {
-            return@withContext -1L
-        }
-        database.accountBalanceSnapshotDao().deleteFutureSnapshotsForAccount(accountId, maxValid)
-        val existing = database.accountBalanceSnapshotDao().getByHash(accountId, smsHash)
-        if (existing != null) {
-            if (existing.balance != balance || existing.smsDate != smsDate) {
-                database.accountBalanceSnapshotDao().update(
-                    existing.copy(balance = balance, smsDate = smsDate)
+        com.example.domain.validation.FinancialWriteLock.withWriteLock {
+            database.withTransaction {
+                if (database.accountDao().getAccountById(accountId) == null) {
+                    return@withTransaction -1L
+                }
+                database.accountBalanceSnapshotDao().deleteFutureSnapshotsForAccount(accountId, maxValid)
+                val existing = database.accountBalanceSnapshotDao().getByHash(accountId, normalizedHash)
+                if (existing != null) {
+                    if (existing.balance != balance || existing.smsDate != smsDate) {
+                        database.accountBalanceSnapshotDao().update(
+                            existing.copy(balance = balance, smsDate = smsDate)
+                        )
+                    }
+                    return@withTransaction existing.id
+                }
+                val entity = AccountBalanceSnapshotEntity(
+                    accountId = accountId,
+                    smsDate = smsDate,
+                    balance = balance,
+                    smsHash = normalizedHash
                 )
+                try {
+                    database.accountBalanceSnapshotDao().insert(entity)
+                } catch (e: android.database.sqlite.SQLiteConstraintException) {
+                    val raced = database.accountBalanceSnapshotDao().getByHash(accountId, normalizedHash)
+                    if (raced != null) {
+                        if (raced.balance != balance || raced.smsDate != smsDate) {
+                            database.accountBalanceSnapshotDao().update(
+                                raced.copy(balance = balance, smsDate = smsDate)
+                            )
+                        }
+                        raced.id
+                    } else {
+                        throw e
+                    }
+                }
             }
-            return@withContext existing.id
         }
-        val entity = AccountBalanceSnapshotEntity(
-            accountId = accountId,
-            smsDate = smsDate,
-            balance = balance,
-            smsHash = smsHash
-        )
-        database.accountBalanceSnapshotDao().insert(entity)
     }
 
     suspend fun getReconciliationDiagnosis(
@@ -116,16 +140,55 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
             )
         }
 
-        // Compute history items (historical snapshots use balance up to snapshot date, while latest compares with actual current app balance)
+        // Compute history items: EVERY snapshot (including latest) compares against app balance AT that snapshot's timestamp.
+        // If a discrepancy exists solely due to minor bank-vs-phone clock skew (<= 5 min) or a shifted timestamp on the
+        // exact same SMS's registered transaction (matching smsHash), verify exact 0-diff alignment bounded strictly before
+        // any newer snapshot so real discrepancies and later transactions are never masked.
         val historyItems = mutableListOf<ReconciliationHistoryItem>()
-        for ((index, snap) in snapshotsDesc.withIndex()) {
-            val appBalForSnap = if (index == 0) {
-                currentAppBalance
-            } else {
-                database.accountDao().calculateAppBalanceAtDate(accountId, snap.smsDate)
-                    ?: account.initialBalance
+        for (index in snapshotsDesc.indices) {
+            val snap = snapshotsDesc[index]
+            val newerSnapDate = snapshotsDesc.getOrNull(index - 1)?.smsDate
+            val maxAllowedSkewBound = if (newerSnapDate != null) newerSnapDate - 1L else Long.MAX_VALUE
+
+            var appBalForSnap = database.accountDao().calculateAppBalanceAtDate(accountId, snap.smsDate)
+                ?: account.initialBalance
+            var diffAtSnap = BalanceReconciliationEngine.calculateDiff(snap.balance, appBalForSnap)
+
+            if (diffAtSnap != 0L) {
+                // 1. Exact smsHash link: if the transaction from THIS exact snapshot SMS was saved at a slightly
+                //    later timestamp (e.g., carrier delay or user time adjustment), include up to that tx's timestamp.
+                if (snap.smsHash.isNotBlank()) {
+                    val linkedTx = database.transactionDao().getBySmsHash(snap.smsHash)
+                        .firstOrNull { tx ->
+                            (tx.accountId == accountId || (tx.type == TransactionType.TRANSFER && tx.toAccountId == accountId)) &&
+                                tx.date > snap.smsDate &&
+                                tx.date <= snap.smsDate + 24L * 60L * 60L * 1000L &&
+                                tx.date <= maxAllowedSkewBound
+                        }
+                    if (linkedTx != null) {
+                        val alignedBal = database.accountDao().calculateAppBalanceAtDate(accountId, linkedTx.date)
+                            ?: account.initialBalance
+                        if (alignedBal == snap.balance) {
+                            appBalForSnap = alignedBal
+                            diffAtSnap = 0L
+                        }
+                    }
+                }
+
+                // 2. Bounded 5-minute bank-vs-phone clock/carrier skew check (strictly requires exact 0-diff match)
+                if (diffAtSnap != 0L) {
+                    val skewUpperBound = minOf(snap.smsDate + 5L * 60L * 1000L, maxAllowedSkewBound)
+                    if (skewUpperBound > snap.smsDate) {
+                        val skewBal = database.accountDao().calculateAppBalanceAtDate(accountId, skewUpperBound)
+                            ?: account.initialBalance
+                        if (skewBal == snap.balance) {
+                            appBalForSnap = skewBal
+                            diffAtSnap = 0L
+                        }
+                    }
+                }
             }
-            val diffAtSnap = BalanceReconciliationEngine.calculateDiff(snap.balance, appBalForSnap)
+
             historyItems.add(
                 ReconciliationHistoryItem(
                     snapshot = snap,
@@ -135,23 +198,44 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
             )
         }
 
-        val latestAppBalance = currentAppBalance
+        val latestAppBalance = historyItems.first().appBalance
         val latestBankBalance = latestSnapshot.balance
         val latestDiff = BalanceReconciliationEngine.calculateDiff(latestBankBalance, latestAppBalance)
         val isSynced = latestDiff == 0L
 
-        // Filter candidate SMS relevant only to this account
+        // Filter candidate SMS relevant strictly to this account (unregistered, valid date window)
+        val cleanAccCard = com.example.util.TransferDetector.sanitizeDigits(account.cardNumber)
+        val cleanAccShaba = com.example.util.TransferDetector.sanitizeDigits(account.shabaNumber)
         val accountCandidates = unregisteredCandidates.filter { candidate ->
+            if (candidate.isRegistered) return@filter false
+            if (candidate.date > latestSnapshot.smsDate + 3600_000L) return@filter false
+            if (candidate.matchedAccountId != null) {
+                return@filter candidate.matchedAccountId == accountId
+            }
+
             val p = candidate.parsedSms
-            val matchesBank = !p.bankName.isNullOrBlank() && (
-                account.name.contains(p.bankName, ignoreCase = true) ||
-                p.bankName.contains(account.name, ignoreCase = true)
-            )
-            val matchesCard = !p.accountIdentifier.isNullOrBlank() && (
-                account.cardNumber?.endsWith(p.accountIdentifier) == true ||
-                account.shabaNumber?.contains(p.accountIdentifier) == true
-            )
-            (matchesBank || matchesCard) && candidate.date <= (latestSnapshot.smsDate + 3600_000L)
+            val rawIdent = p.accountIdentifier?.trim().orEmpty()
+            val cleanIdent = com.example.util.TransferDetector.sanitizeDigits(rawIdent)
+            val matchesCard = cleanIdent.length >= 4 && cleanAccCard.isNotEmpty() && (
+                cleanAccCard.contains(cleanIdent) ||
+                    (cleanAccCard.length >= 4 && cleanIdent.contains(cleanAccCard.takeLast(4)))
+                )
+            val matchesShaba = cleanIdent.length >= 4 && cleanAccShaba.isNotEmpty() && (
+                cleanAccShaba.contains(cleanIdent) || cleanIdent.contains(cleanAccShaba)
+                )
+            if (matchesCard || matchesShaba) return@filter true
+
+            // If SMS has an explicit >=4-digit card/account identifier and this account has its own
+            // configured card/shaba that does NOT match, reject bank-name-only matching.
+            if (cleanIdent.length >= 4 && (cleanAccCard.length >= 4 || cleanAccShaba.length >= 4)) {
+                return@filter false
+            }
+
+            val bankName = p.bankName?.trim().orEmpty()
+            bankName.isNotBlank() && (
+                account.name.contains(bankName, ignoreCase = true) ||
+                    bankName.contains(account.name, ignoreCase = true)
+                )
         }
 
         // Chronological diffs for checking constant initial discrepancy
@@ -182,18 +266,55 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
 
     /**
      * Resolves discrepancy by registering candidate transactions atomically in database.withTransaction.
+     * Validates all candidate items upfront before inserting any row so an invalid item rolls back the entire batch.
      */
     suspend fun fixUnregisteredTransactions(
         accountId: Long,
         items: List<ScannedSmsItem>
     ): Boolean = withContext(Dispatchers.IO) {
         if (items.isEmpty() || accountId <= 0L) return@withContext false
+        val maxValid = maxValidSnapshotTimestamp()
         var insertedCount = 0
         com.example.domain.validation.FinancialWriteLock.withWriteLock {
             database.withTransaction {
                 if (database.accountDao().getAccountById(accountId) == null) {
                     throw com.example.domain.validation.FinancialValidationException("حساب انتخاب‌شده وجود ندارد")
                 }
+
+                // Upfront validation of every item in the batch before any insert
+                for (item in items) {
+                    val p = item.parsedSms
+                    val amount = p.amount ?: 0L
+                    if (amount <= 0L) {
+                        throw com.example.domain.validation.FinancialValidationException(
+                            "مبلغ یکی از تراکنش‌های پیشنهادی نامعتبر است"
+                        )
+                    }
+                    val type = p.transactionType
+                    if (type != TransactionType.EXPENSE && type != TransactionType.INCOME) {
+                        throw com.example.domain.validation.FinancialValidationException(
+                            "نوع یکی از تراکنش‌های پیشنهادی معتبر نیست"
+                        )
+                    }
+                    if (item.matchedAccountId != null && item.matchedAccountId != accountId) {
+                        throw com.example.domain.validation.FinancialValidationException(
+                            "یکی از تراکنش‌های پیشنهادی متعلق به حساب دیگری است"
+                        )
+                    }
+                    val effectiveDate = when {
+                        p.date != null && p.date > 0L -> p.date
+                        item.date > 0L -> item.date
+                        else -> System.currentTimeMillis()
+                    }
+                    if (effectiveDate < com.example.util.PatternMatcher.MIN_VALID_SMS_TIMESTAMP_MS ||
+                        effectiveDate > maxValid
+                    ) {
+                        throw com.example.domain.validation.FinancialValidationException(
+                            "تاریخ یکی از تراکنش‌های پیشنهادی نامعتبر است"
+                        )
+                    }
+                }
+
                 val allCats = database.categoryDao().getAll().first()
                 val defaultIncomeCat = allCats.firstOrNull {
                     it.type == CategoryType.INCOME || it.type == CategoryType.BOTH
@@ -205,22 +326,22 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
 
                 for (item in items) {
                     val p = item.parsedSms
-                    val amount = p.amount ?: 0L
-                    if (amount <= 0L) {
-                        throw com.example.domain.validation.FinancialValidationException(
-                            "مبلغ یکی از تراکنش‌های پیشنهادی نامعتبر است"
-                        )
+                    val amount = p.amount!!
+                    val type = p.transactionType!!
+                    val effectiveDate = when {
+                        p.date != null && p.date > 0L -> p.date
+                        item.date > 0L -> item.date
+                        else -> System.currentTimeMillis()
                     }
-                    val type = p.transactionType ?: TransactionType.EXPENSE
-                    if (type == TransactionType.TRANSFER) {
-                        throw com.example.domain.validation.FinancialValidationException(
-                            "تراکنش انتقال باید با مشخص کردن حساب مبدأ و مقصد ثبت شود"
-                        )
-                    }
-                    val cleanHash = item.smsHash.ifBlank { null }
-                    if (!cleanHash.isNullOrBlank() &&
-                        com.example.util.SmsHashUtil.hasHashConflict(cleanHash, existingHashes)
-                    ) {
+                    val cleanHash = com.example.util.SmsHashUtil.normalizeSmsHash(item.smsHash)
+                    val legacyHashes = com.example.util.SmsHashUtil.buildLegacyHashes(
+                        sender = item.sender,
+                        amount = amount,
+                        date = effectiveDate,
+                        text = item.rawText,
+                        accountIdentifier = p.accountIdentifier.orEmpty()
+                    )
+                    if (com.example.util.SmsHashUtil.hasAnyHashConflict(cleanHash, legacyHashes, existingHashes)) {
                         continue
                     }
 
@@ -228,11 +349,6 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
                         defaultIncomeCat?.id
                     } else {
                         defaultExpenseCat?.id
-                    }
-                    val effectiveDate = when {
-                        p.date != null && p.date > 0L -> p.date
-                        item.date > 0L -> item.date
-                        else -> System.currentTimeMillis()
                     }
 
                     val tx = TransactionEntity(
@@ -242,11 +358,19 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
                         toAccountId = null,
                         categoryId = categoryId,
                         date = effectiveDate,
-                        note = p.rawDescription ?: "تطبیق مانده حساب",
+                        note = p.rawDescription?.trim()?.ifBlank { null } ?: "تطبیق مانده حساب",
                         smsHash = cleanHash
                     )
                     com.example.domain.validation.TransactionValidator.validateTransactionAgainstDatabase(tx, database)
-                    database.transactionDao().insert(tx)
+                    try {
+                        database.transactionDao().insert(tx)
+                    } catch (e: android.database.sqlite.SQLiteConstraintException) {
+                        val msg = e.message.orEmpty()
+                        if (msg.contains("smsHash", ignoreCase = true) || msg.contains("UNIQUE", ignoreCase = true)) {
+                            continue
+                        }
+                        throw e
+                    }
                     if (!cleanHash.isNullOrBlank()) {
                         existingHashes.add(cleanHash)
                     }
@@ -260,6 +384,7 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
     /**
      * Resolves bank fee discrepancy by inserting an Expense transaction under "کارمزد".
      * Automatically creates category "کارمزد" if it does not exist.
+     * Idempotent for the same (accountId, effectiveDate).
      */
     suspend fun fixBankFee(
         accountId: Long,
@@ -267,11 +392,19 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
         date: Long
     ): Boolean = withContext(Dispatchers.IO) {
         if (feeAmount <= 0L || accountId <= 0L) return@withContext false
+        var inserted = false
         com.example.domain.validation.FinancialWriteLock.withWriteLock {
             database.withTransaction {
                 if (database.accountDao().getAccountById(accountId) == null) {
                     throw com.example.domain.validation.FinancialValidationException("حساب انتخاب‌شده وجود ندارد")
                 }
+                val effectiveDate = if (date > 0L) date else System.currentTimeMillis()
+                val reconcileHash = "reconcile_fee_${accountId}_$effectiveDate"
+                val existingHashes = database.transactionDao().getAllSmsHashesList()
+                if (com.example.util.SmsHashUtil.hasHashConflict(reconcileHash, existingHashes)) {
+                    return@withTransaction
+                }
+
                 val allCats = database.categoryDao().getAll().first()
                 var feeCategory = allCats.find {
                     (it.type == CategoryType.EXPENSE || it.type == CategoryType.BOTH) &&
@@ -288,7 +421,6 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
                     feeCategory = newCat.copy(id = newId)
                 }
 
-                val effectiveDate = if (date > 0L) date else System.currentTimeMillis()
                 val tx = TransactionEntity(
                     type = TransactionType.EXPENSE,
                     amount = feeAmount,
@@ -297,13 +429,21 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
                     categoryId = feeCategory.id,
                     date = effectiveDate,
                     note = "کارمزد بانکی (تطبیق مانده)",
-                    smsHash = "reconcile_fee_${accountId}_$effectiveDate"
+                    smsHash = reconcileHash
                 )
                 com.example.domain.validation.TransactionValidator.validateTransactionAgainstDatabase(tx, database)
-                database.transactionDao().insert(tx)
+                try {
+                    database.transactionDao().insert(tx)
+                    inserted = true
+                } catch (e: android.database.sqlite.SQLiteConstraintException) {
+                    val msg = e.message.orEmpty()
+                    if (!msg.contains("smsHash", ignoreCase = true) && !msg.contains("UNIQUE", ignoreCase = true)) {
+                        throw e
+                    }
+                }
             }
         }
-        true
+        inserted
     }
 
     /**
@@ -313,18 +453,22 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
         accountId: Long,
         diff: Long
     ): Boolean = withContext(Dispatchers.IO) {
+        if (accountId <= 0L || diff == 0L) return@withContext false
         var updated = false
-        database.withTransaction {
-            val account = database.accountDao().getAccountById(accountId) ?: return@withTransaction
-            val newInitial = account.initialBalance + diff
-            database.accountDao().updateInitialBalance(accountId, newInitial)
-            updated = true
+        com.example.domain.validation.FinancialWriteLock.withWriteLock {
+            database.withTransaction {
+                val account = database.accountDao().getAccountById(accountId) ?: return@withTransaction
+                val newInitial = account.initialBalance + diff
+                database.accountDao().updateInitialBalance(accountId, newInitial)
+                updated = true
+            }
         }
         updated
     }
 
     /**
      * Inserts a manual adjustment transaction chosen by user.
+     * Idempotent for the same (accountId, effectiveDate).
      */
     suspend fun fixManualAdjustment(
         accountId: Long,
@@ -335,9 +479,16 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
         date: Long
     ): Boolean = withContext(Dispatchers.IO) {
         if (amount <= 0L || accountId <= 0L || type == TransactionType.TRANSFER) return@withContext false
+        var inserted = false
         com.example.domain.validation.FinancialWriteLock.withWriteLock {
             database.withTransaction {
                 val effectiveDate = if (date > 0L) date else System.currentTimeMillis()
+                val reconcileHash = "reconcile_adj_${accountId}_$effectiveDate"
+                val existingHashes = database.transactionDao().getAllSmsHashesList()
+                if (com.example.util.SmsHashUtil.hasHashConflict(reconcileHash, existingHashes)) {
+                    return@withTransaction
+                }
+
                 val tx = TransactionEntity(
                     type = type,
                     amount = amount,
@@ -346,19 +497,28 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
                     categoryId = if (categoryId > 0L) categoryId else null,
                     date = effectiveDate,
                     note = note.ifBlank { "تراکنش اصلاحی تطبیق مانده" },
-                    smsHash = "reconcile_adj_${accountId}_$effectiveDate"
+                    smsHash = reconcileHash
                 )
                 com.example.domain.validation.TransactionValidator.validateTransactionAgainstDatabase(tx, database)
-                database.transactionDao().insert(tx)
+                try {
+                    database.transactionDao().insert(tx)
+                    inserted = true
+                } catch (e: android.database.sqlite.SQLiteConstraintException) {
+                    val msg = e.message.orEmpty()
+                    if (!msg.contains("smsHash", ignoreCase = true) && !msg.contains("UNIQUE", ignoreCase = true)) {
+                        throw e
+                    }
+                }
             }
         }
-        true
+        inserted
     }
 
     /**
      * Records an isolated balance adjustment (in Rials) directly in `account_balance_adjustments`.
      * Does NOT insert any Expense or Income row into `transactions`, so categorized reports,
      * charts, budgets, and spending statistics remain completely unaffected.
+     * Prevents exact duplicate adjustments for the same (accountId, signedDelta, effectiveDate).
      */
     suspend fun reconcileBalanceIsolated(
         accountId: Long,
@@ -366,24 +526,33 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
         date: Long,
         note: String = "تراز مانده حساب (بدون اثر بر گزارش‌ها)"
     ): Boolean = withContext(Dispatchers.IO) {
-        if (signedDelta == 0L) return@withContext false
+        if (accountId <= 0L || signedDelta == 0L) return@withContext false
+        val effectiveDate = if (date > 0L) date else System.currentTimeMillis()
         var inserted = false
-        database.withTransaction {
-            val account = database.accountDao().getAccountById(accountId) ?: return@withTransaction
-            val adjustment = AccountBalanceAdjustmentEntity(
-                accountId = account.id,
-                amount = signedDelta,
-                date = if (date > 0L) date else System.currentTimeMillis(),
-                note = note.trim().ifBlank { "تراز مانده حساب (بدون اثر بر گزارش‌ها)" }
-            )
-            database.accountBalanceAdjustmentDao().insert(adjustment)
-            inserted = true
+        com.example.domain.validation.FinancialWriteLock.withWriteLock {
+            database.withTransaction {
+                val account = database.accountDao().getAccountById(accountId) ?: return@withTransaction
+                val existingAdjustments = database.accountBalanceAdjustmentDao().getListByAccountId(account.id)
+                val alreadyExists = existingAdjustments.any {
+                    it.amount == signedDelta && it.date == effectiveDate
+                }
+                if (alreadyExists) return@withTransaction
+
+                val adjustment = AccountBalanceAdjustmentEntity(
+                    accountId = account.id,
+                    amount = signedDelta,
+                    date = effectiveDate,
+                    note = note.trim().ifBlank { "تراز مانده حساب (بدون اثر بر گزارش‌ها)" }
+                )
+                database.accountBalanceAdjustmentDao().insert(adjustment)
+                inserted = true
+            }
         }
         inserted
     }
 
     /**
-     * Atomically computes the signed delta required to match [targetBankBalance] (in Rials) at [date]
+     * Atomically computes the signed delta required to match [targetBankBalance] (in Rials) AT [date]
      * and stores an isolated balance adjustment without creating any categorized expense/income.
      */
     suspend fun reconcileToTargetBankBalance(
@@ -392,36 +561,52 @@ class ReconciliationRepository(private val database: FinTrackDatabase) {
         date: Long,
         note: String = "تراز مستقیم با مانده بانک"
     ): Boolean = withContext(Dispatchers.IO) {
+        if (accountId <= 0L || targetBankBalance < 0L) return@withContext false
         val effectiveDate = if (date > 0L) date else System.currentTimeMillis()
         var inserted = false
-        database.withTransaction {
-            val account = database.accountDao().getAccountById(accountId) ?: return@withTransaction
-            val currentAppBal = database.accountDao().calculateAppBalanceAtDate(account.id, Long.MAX_VALUE)
-                ?: account.initialBalance
-            val delta = BalanceReconciliationEngine.calculateDiff(
-                bankBalance = targetBankBalance,
-                appBalance = currentAppBal
-            )
-            if (delta == 0L) return@withTransaction
-            database.accountBalanceAdjustmentDao().insert(
-                AccountBalanceAdjustmentEntity(
-                    accountId = account.id,
-                    amount = delta,
-                    date = effectiveDate,
-                    note = note.trim().ifBlank { "تراز مستقیم با مانده بانک" }
+        com.example.domain.validation.FinancialWriteLock.withWriteLock {
+            database.withTransaction {
+                val account = database.accountDao().getAccountById(accountId) ?: return@withTransaction
+                val appBalAtDate = database.accountDao().calculateAppBalanceAtDate(account.id, effectiveDate)
+                    ?: account.initialBalance
+                val delta = BalanceReconciliationEngine.calculateDiff(
+                    bankBalance = targetBankBalance,
+                    appBalance = appBalAtDate
                 )
-            )
-            inserted = true
+                if (delta == 0L) return@withTransaction
+                database.accountBalanceAdjustmentDao().insert(
+                    AccountBalanceAdjustmentEntity(
+                        accountId = account.id,
+                        amount = delta,
+                        date = effectiveDate,
+                        note = note.trim().ifBlank { "تراز مستقیم با مانده بانک" }
+                    )
+                )
+                inserted = true
+            }
         }
         inserted
     }
 
     suspend fun deleteBalanceAdjustment(adjustmentId: Long): Boolean = withContext(Dispatchers.IO) {
-        database.accountBalanceAdjustmentDao().deleteById(adjustmentId)
+        if (adjustmentId <= 0L) return@withContext false
+        com.example.domain.validation.FinancialWriteLock.withWriteLock {
+            database.withTransaction {
+                database.accountBalanceAdjustmentDao().deleteById(adjustmentId)
+            }
+        }
         true
     }
 
     suspend fun restoreBalanceAdjustment(adjustment: AccountBalanceAdjustmentEntity): Long = withContext(Dispatchers.IO) {
-        database.accountBalanceAdjustmentDao().insert(adjustment.copy(id = 0L))
+        if (adjustment.accountId <= 0L || adjustment.amount == 0L) return@withContext -1L
+        com.example.domain.validation.FinancialWriteLock.withWriteLock {
+            database.withTransaction {
+                if (database.accountDao().getAccountById(adjustment.accountId) == null) {
+                    return@withTransaction -1L
+                }
+                database.accountBalanceAdjustmentDao().insert(adjustment.copy(id = 0L))
+            }
+        }
     }
 }

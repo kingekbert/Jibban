@@ -119,13 +119,32 @@ class ImportSmsViewModel(
         if (text.isBlank()) return
 
         viewModelScope.launch {
+            if (SmsParser.isNonTransactionOrOtpSms(text)) {
+                _uiState.update { currentState ->
+                    currentState.copy(
+                        parsedResult = ParsedSms(),
+                        isAnalyzed = true,
+                        isRecognized = false,
+                        amount = 0L,
+                        errorMessage = "این پیامک یک تراکنش بانکی معتبر نیست (رمز یکبار مصرف یا پیام اطلاع‌رسانی)"
+                    )
+                }
+                return@launch
+            }
+
             val patterns = smsPatternRepository.allPatterns.first()
             val result = SmsParser.parse(text, patterns)
-            val recognized = result.bankName != null || (result.amount != null && result.amount > 0L) || result.transactionType != null
+            val recognized = result.amount != null && result.amount > 0L && result.transactionType != null
 
             val parsedAmt = result.amount ?: 0L
             val type = result.transactionType ?: TransactionType.EXPENSE
-            val timestamp = result.date ?: System.currentTimeMillis()
+            val nowMs = System.currentTimeMillis()
+            val timestamp = com.example.util.PatternMatcher.resolveReliableSmsTimestamp(
+                parsedDate = result.date,
+                smsText = text,
+                receivedAt = nowMs,
+                nowMs = nowMs
+            )
             val rawNote = result.rawDescription
                 ?.trim()
                 ?.takeIf { it.isNotBlank() && it != "برداشت" && it != "واریز" }
@@ -137,53 +156,67 @@ class ImportSmsViewModel(
             } catch (e: Exception) {
                 emptyList()
             }
-            var matchedAccount: AccountEntity? = null
-
-            // 1. Check if sender is known from SharedSmsHolder or if text contains a registered sender address
-            val sharedSender = SharedSmsHolder.sharedSender
-            if (!sharedSender.isNullOrBlank() && allSenders.isNotEmpty()) {
-                matchedAccount = com.example.util.SmsAccountMatcher.findAccountForSender(sharedSender, allAccs, allSenders)
+            val sharedSender = SharedSmsHolder.sharedSender?.trim().orEmpty()
+            val extractedBalance = result.balance ?: com.example.util.PatternMatcher.extractBalanceFromText(text)
+            var resolution = com.example.util.SmsAccountMatcher.resolveAccountWithCandidates(
+                smsSender = sharedSender,
+                accountIdent = result.accountIdentifier.orEmpty(),
+                bankName = result.bankName.orEmpty(),
+                allAccounts = allAccs,
+                allSenders = allSenders
+            )
+            if (resolution.isAmbiguous &&
+                resolution.candidateAccounts.size >= 2 &&
+                extractedBalance != null &&
+                parsedAmt > 0L
+            ) {
+                val candidateBalances = resolution.candidateAccounts.mapNotNull { candidate ->
+                    accountRepository.calculateAppBalanceAtDate(candidate.id, timestamp)?.let { candidate.id to it }
+                }.toMap()
+                if (candidateBalances.isNotEmpty()) {
+                    resolution = com.example.util.SmsAccountMatcher.resolveAccountWithCandidates(
+                        smsSender = sharedSender,
+                        accountIdent = result.accountIdentifier.orEmpty(),
+                        bankName = result.bankName.orEmpty(),
+                        allAccounts = allAccs,
+                        allSenders = allSenders,
+                        smsBalance = extractedBalance,
+                        transactionAmount = parsedAmt,
+                        transactionType = type,
+                        candidateBalancesAtSmsDate = candidateBalances
+                    )
+                }
             }
 
-            if (matchedAccount == null && allSenders.isNotEmpty()) {
-                val foundSender = allSenders.firstOrNull { senderEntity ->
-                    text.contains(senderEntity.address, ignoreCase = true)
-                }
-                if (foundSender != null) {
-                    matchedAccount = allAccs.find { it.id == foundSender.accountId }
-                }
-            }
+            var matchedAccount: AccountEntity? = resolution.resolvedAccount
 
-            val accIdentifier = result.accountIdentifier
-            val bankName = result.bankName
-
-            if (matchedAccount == null && !accIdentifier.isNullOrBlank()) {
-                matchedAccount = allAccs.find { acc ->
-                    (acc.cardNumber != null && acc.cardNumber.contains(accIdentifier)) ||
-                    (acc.shabaNumber != null && acc.shabaNumber.contains(accIdentifier)) ||
-                    acc.name.contains(accIdentifier)
-                }
-            }
-
-            if (matchedAccount == null && !bankName.isNullOrBlank()) {
-                matchedAccount = allAccs.find { acc ->
-                    acc.name.contains(bankName, ignoreCase = true) ||
-                    (bankName.contains("ملی") && acc.name.contains("ملی")) ||
-                    (bankName.contains("رسالت") && acc.name.contains("رسالت")) ||
-                    (bankName.contains("تجارت") && acc.name.contains("تجارت")) ||
-                    (bankName.contains("ملت") && acc.name.contains("ملت")) ||
-                    (bankName.contains("دی") && acc.name.contains("دی"))
+            if (matchedAccount == null && !resolution.isAmbiguous && sharedSender.isBlank() && allSenders.isNotEmpty()) {
+                val matchedAccountIds = allSenders
+                    .filter { senderEntity ->
+                        senderEntity.address.isNotBlank() && text.contains(senderEntity.address, ignoreCase = true)
+                    }
+                    .map { it.accountId }
+                    .toSet()
+                if (matchedAccountIds.size == 1) {
+                    matchedAccount = allAccs.find { it.id == matchedAccountIds.single() }
                 }
             }
 
             // Never silently substitute an arbitrary first account when SMS could not be matched;
             // only preserve a valid user selection or matched account (or null to require explicit choice).
-            val finalAccId = matchedAccount?.id ?: _uiState.value.selectedAccountId?.takeIf { id ->
-                allAccs.any { it.id == id }
+            val finalAccId = matchedAccount?.id ?: if (resolution.isAmbiguous) {
+                null
+            } else {
+                _uiState.value.selectedAccountId?.takeIf { id -> allAccs.any { it.id == id } }
             }
 
             val allCats = categoryRepository.allCategories.first()
             val filteredCats = allCats.filter { TransactionValidator.isCategoryCompatible(type, it.type) }
+
+            val ambiguityNotice = if (resolution.isAmbiguous && resolution.candidateAccounts.size >= 2) {
+                val names = resolution.candidateAccounts.joinToString(" / ") { it.name }
+                "چند حساب مرتبط یافت شد ($names)؛ لطفاً حساب مورد نظر را دستی انتخاب کنید"
+            } else null
 
             _uiState.update { currentState ->
                 currentState.copy(
@@ -196,7 +229,8 @@ class ImportSmsViewModel(
                     note = rawNote,
                     selectedAccountId = finalAccId,
                     categories = filteredCats,
-                    selectedCategoryId = filteredCats.firstOrNull()?.id
+                    selectedCategoryId = filteredCats.firstOrNull()?.id,
+                    errorMessage = ambiguityNotice
                 )
             }
         }
@@ -290,6 +324,18 @@ class ImportSmsViewModel(
                     null
                 }
 
+                val alternateHashes = if (currentState.smsText.isNotBlank()) {
+                    com.example.util.SmsHashUtil.buildLegacyHashes(
+                        sender = SharedSmsHolder.sharedSender,
+                        amount = currentState.amount,
+                        date = currentState.dateTimestamp,
+                        text = currentState.smsText,
+                        accountIdentifier = effectiveAccountIdent
+                    )
+                } else {
+                    emptySet()
+                }
+
                 val transaction = TransactionEntity(
                     type = currentState.transactionType,
                     amount = currentState.amount,
@@ -301,7 +347,7 @@ class ImportSmsViewModel(
                     smsHash = smsHash
                 )
 
-                val res = addTransactionUseCase(transaction)
+                val res = addTransactionUseCase(transaction, alternateSmsHashes = alternateHashes)
                 if (res.isSuccess) {
                     _uiState.update { it.copy(isSaving = false, isSavedSuccess = true) }
                 } else {

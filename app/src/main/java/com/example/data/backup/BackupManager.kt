@@ -192,7 +192,9 @@ private class RoomBackupStorageAdapter(
             }
 
             // 4. Insert core transactions (parents without linkedTransferId first so self-FK always succeeds)
-            val orderedTransactions = backupData.transactions.sortedBy { if (it.linkedTransferId == null) 0 else 1 }
+            val orderedTransactions = backupData.transactions
+                .map { it.copy(smsHash = it.smsHash?.trim()?.ifBlank { null }) }
+                .sortedBy { if (it.linkedTransferId == null) 0 else 1 }
             orderedTransactions.forEach { database.transactionDao().insert(it) }
 
             // 5. Insert independent and secondary account/category-dependent tables
@@ -418,14 +420,19 @@ class BackupManager internal constructor(
             }
         }
 
-        // Transactions + FK checks to accounts & categories
+        // Transactions + FK checks to accounts & categories + unique non-blank smsHash
         val transactionIds = mutableSetOf<Long>()
+        val seenSmsHashes = mutableSetOf<String>()
         for (tx in backupData.transactions) {
             if (isNullRef(tx) || isNullRef(tx.type) || tx.amount < 0L || tx.date <= 0L || tx.id < 0L) {
                 return "اطلاعات یکی از تراکنش‌ها در فایل پشتیبان نامعتبر است."
             }
             if (tx.id > 0L && !transactionIds.add(tx.id)) {
                 return "شناسه تکراری در فهرست تراکنش‌های فایل پشتیبان یافت شد."
+            }
+            val cleanHash = tx.smsHash?.trim()?.ifBlank { null }
+            if (cleanHash != null && !seenSmsHashes.add(cleanHash)) {
+                return "شناسه پیامک تکراری در فهرست تراکنش‌های فایل پشتیبان یافت شد."
             }
             if (tx.accountId != null && tx.accountId !in accountIds) {
                 return "ارجاع نامعتبر به حساب در یکی از تراکنش‌ها یافت شد."
@@ -461,14 +468,18 @@ class BackupManager internal constructor(
             }
         }
 
-        // Account Balance Snapshots + FK check to accounts
+        // Account Balance Snapshots + FK check to accounts + uniqueness of (accountId, smsHash)
         backupData.account_balance_snapshots?.let { snapshots ->
+            val seenSnapshotPairs = mutableSetOf<Pair<Long, String>>()
             for (snap in snapshots) {
-                if (isNullRef(snap) || isNullRef(snap.smsHash) || snap.smsDate <= 0L || snap.id < 0L) {
+                if (isNullRef(snap) || isNullOrBlankRef(snap.smsHash) || snap.smsDate <= 0L || snap.balance < 0L || snap.id < 0L) {
                     return "اطلاعات اسنپ‌شات مانده حساب در فایل پشتیبان نامعتبر است."
                 }
                 if (snap.accountId !in accountIds) {
                     return "ارجاع نامعتبر به حساب در اسنپ‌شات مانده حساب یافت شد."
+                }
+                if (!seenSnapshotPairs.add(snap.accountId to snap.smsHash.trim())) {
+                    return "رکورد تکراری در جدول اسنپ‌شات مانده حساب یافت شد."
                 }
             }
         }

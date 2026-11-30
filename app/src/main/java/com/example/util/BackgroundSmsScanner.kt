@@ -21,13 +21,8 @@ data class AccountSmsInspectionResult(
 
 object BackgroundSmsScanner {
 
-    private val OTP_KEYWORDS = listOf(
-        "رمز پویا", "رمز یکبار", "کد تایید", "کد فعالسازی", "کد فعال‌سازی", "رمز اینترنتی",
-        "رمز دوم", "کد ورود", "کد احراز", "کد صحت", "کد ثبت نام", "کد تائید"
-    )
-
     fun isOtpSms(text: String): Boolean {
-        return OTP_KEYWORDS.any { text.contains(it, ignoreCase = true) }
+        return SmsParser.isNonTransactionOrOtpSms(text)
     }
 
     fun resolveAccountForSms(
@@ -37,38 +32,13 @@ object BackgroundSmsScanner {
         allAccounts: List<AccountEntity>
     ): AccountEntity? {
         if (senderAccount != null) return senderAccount
-
-        val cleanIdent = accountIdent.trim()
-        if (cleanIdent.isNotBlank()) {
-            val byIdent = allAccounts.find { acc ->
-                val card = acc.cardNumber?.replace(Regex("""[^\d]"""), "")
-                val shaba = acc.shabaNumber?.replace(Regex("""[^\dA-Za-z]"""), "")
-                (card != null && (card.contains(cleanIdent) || (card.length >= 4 && cleanIdent.contains(card.takeLast(4))))) ||
-                    (shaba != null && shaba.contains(cleanIdent, ignoreCase = true)) ||
-                    acc.name.contains(cleanIdent, ignoreCase = true) ||
-                    cleanIdent.contains(acc.name, ignoreCase = true)
-            }
-            if (byIdent != null) return byIdent
-        }
-
-        val cleanBank = bankName.trim()
-        if (cleanBank.isNotBlank()) {
-            val byName = allAccounts.find { acc ->
-                acc.name.contains(cleanBank, ignoreCase = true) ||
-                    cleanBank.contains(acc.name, ignoreCase = true)
-            }
-            if (byName != null) return byName
-
-            val detectedBankId = BankLogos.detectBank(null, cleanBank)?.id
-            if (detectedBankId != null) {
-                val byLogo = allAccounts.find { acc ->
-                    val accBankId = acc.logoResName ?: BankLogos.detectBank(acc.cardNumber, acc.name)?.id
-                    accBankId == detectedBankId
-                }
-                if (byLogo != null) return byLogo
-            }
-        }
-        return null
+        return SmsAccountMatcher.resolveAccountForSms(
+            smsSender = "",
+            accountIdent = accountIdent,
+            bankName = bankName,
+            allAccounts = allAccounts,
+            allSenders = emptyList()
+        )
     }
 
     suspend fun scanRecentSms(
@@ -125,13 +95,25 @@ object BackgroundSmsScanner {
 
                 if (body.isBlank() || isOtpSms(body)) continue
 
-                val (parsed, senderAccount) = SmsAccountMatcher.parseSmsWithSenderPriority(
+                val (parsed, resolution) = SmsAccountMatcher.parseSmsWithSenderPriorityAndResolution(
                     body = body,
                     smsSender = sender,
                     allAccounts = allAccounts,
                     allSenders = allSenders,
-                    patterns = patterns
+                    patterns = patterns,
+                    balanceProvider = { candidateIds ->
+                        val candidateTs = PatternMatcher.resolveReliableSmsTimestamp(
+                            parsedDate = null,
+                            smsText = body,
+                            receivedAt = receivedDate
+                        )
+                        candidateIds.mapNotNull { candidateId ->
+                            appModule.accountRepository.calculateAppBalanceAtDate(candidateId, candidateTs)
+                                ?.let { candidateId to it }
+                        }.toMap()
+                    }
                 )
+                val matchedAccount = resolution.resolvedAccount
 
                 val amt = parsed.amount
                 val smsDate = PatternMatcher.resolveReliableSmsTimestamp(
@@ -144,13 +126,13 @@ object BackgroundSmsScanner {
 
                 val accountIdent = parsed.accountIdentifier?.trim() ?: ""
                 val bankName = parsed.bankName?.trim() ?: ""
-                val effectiveAccountIdent = if (accountIdent.isNotBlank()) accountIdent else (senderAccount?.cardNumber?.takeLast(4) ?: "")
-                val effectiveBankName = if (bankName.isNotBlank()) bankName else (senderAccount?.name ?: "")
+                val effectiveAccountIdent = if (accountIdent.isNotBlank()) accountIdent else (matchedAccount?.cardNumber?.takeLast(4) ?: "")
+                val effectiveBankName = if (bankName.isNotBlank()) bankName else (matchedAccount?.name ?: "")
                 val extractedBalance = parsed.balance ?: PatternMatcher.extractBalanceFromText(body)
 
                 val effectiveParsed = parsed.copy(
-                    bankName = if (parsed.bankName.isNullOrBlank()) senderAccount?.name else parsed.bankName,
-                    accountIdentifier = if (parsed.accountIdentifier.isNullOrBlank()) (senderAccount?.cardNumber?.takeLast(4) ?: "") else parsed.accountIdentifier,
+                    bankName = if (parsed.bankName.isNullOrBlank()) matchedAccount?.name else parsed.bankName,
+                    accountIdentifier = if (parsed.accountIdentifier.isNullOrBlank()) (matchedAccount?.cardNumber?.takeLast(4) ?: "") else parsed.accountIdentifier,
                     date = smsDate,
                     balance = extractedBalance
                 )
@@ -166,16 +148,12 @@ object BackgroundSmsScanner {
 
                 if (hash in ignoredHashes || !seenHashes.add(hash)) continue
 
-                val matchedAccount = resolveAccountForSms(
-                    senderAccount = senderAccount,
-                    accountIdent = effectiveAccountIdent,
-                    bankName = effectiveBankName,
-                    allAccounts = allAccounts
-                )
-
-                val legacyHashes = setOf(
-                    SmsHashUtil.calculateLegacyV1Hash(sender, amt, smsDate, body),
-                    SmsHashUtil.calculateLegacySimpleHash(amt, smsDate, effectiveAccountIdent)
+                val legacyHashes = SmsHashUtil.buildLegacyHashes(
+                    sender = sender,
+                    amount = amt,
+                    date = smsDate,
+                    text = body,
+                    accountIdentifier = effectiveAccountIdent
                 )
 
                 val isRegistered = SmsDeduplicator.isSmsRegistered(
@@ -206,7 +184,9 @@ object BackgroundSmsScanner {
                         sender = sender,
                         balanceDiff = null,
                         matchedAccountId = matchedAccount?.id,
-                        receivedAt = receivedDate
+                        receivedAt = receivedDate,
+                        ambiguousAccountIds = if (resolution.isAmbiguous) resolution.candidateAccounts.map { it.id } else emptyList(),
+                        isAccountAmbiguous = resolution.isAmbiguous
                     )
                 )
             }

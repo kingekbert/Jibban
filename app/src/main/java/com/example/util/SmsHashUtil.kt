@@ -51,6 +51,27 @@ object SmsHashUtil {
         return "${normalizedAmount}_${date}_${normalizedIdent}"
     }
 
+    fun normalizeSmsHash(smsHash: String?): String? {
+        return smsHash?.trim()?.ifBlank { null }
+    }
+
+    /**
+     * Builds the canonical set of legacy hash variants (v1 SHA-256 and simple amount_date_ident)
+     * so duplicate checks across all ingestion paths catch previously registered legacy records.
+     */
+    fun buildLegacyHashes(
+        sender: String?,
+        amount: Long?,
+        date: Long,
+        text: String,
+        accountIdentifier: String?
+    ): Set<String> {
+        val result = linkedSetOf<String>()
+        result.add(calculateLegacyV1Hash(sender, amount, date, text))
+        result.add(calculateLegacySimpleHash(amount, date, accountIdentifier))
+        return result
+    }
+
     fun isFeeHash(smsHash: String?): Boolean {
         if (smsHash.isNullOrBlank()) return false
         val trimmed = smsHash.trim()
@@ -87,6 +108,36 @@ object SmsHashUtil {
             if (storedTokens.isNotEmpty() && incomingTokens.any { it in storedTokens }) {
                 return true
             }
+        }
+        return false
+    }
+
+    /**
+     * Checks whether [primaryHash] or any of [alternateHashes] conflicts with [storedSmsHashes].
+     * For fee hashes, enforces exact equality; for standard/composite hashes, enforces exact token conflict.
+     */
+    fun hasAnyHashConflict(
+        primaryHash: String?,
+        alternateHashes: Collection<String>,
+        storedSmsHashes: Collection<String>
+    ): Boolean {
+        val normalizedPrimary = normalizeSmsHash(primaryHash)
+        if (normalizedPrimary != null) {
+            val conflict = if (isFeeHash(normalizedPrimary)) {
+                storedSmsHashes.any { it.trim() == normalizedPrimary }
+            } else {
+                hasHashConflict(normalizedPrimary, storedSmsHashes)
+            }
+            if (conflict) return true
+        }
+        for (alt in alternateHashes) {
+            val normalizedAlt = normalizeSmsHash(alt) ?: continue
+            val conflict = if (isFeeHash(normalizedAlt)) {
+                storedSmsHashes.any { it.trim() == normalizedAlt }
+            } else {
+                hasHashConflict(normalizedAlt, storedSmsHashes)
+            }
+            if (conflict) return true
         }
         return false
     }

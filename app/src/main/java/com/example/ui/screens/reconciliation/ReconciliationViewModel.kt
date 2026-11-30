@@ -16,12 +16,14 @@ import com.example.ui.screens.scan_sms.ScannedSmsItem
 import com.example.util.ReconciliationCause
 import com.example.util.ReconciliationHistoryItem
 import com.example.widget.WidgetDataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ReconciliationUiState(
     val isLoading: Boolean = true,
@@ -50,9 +52,23 @@ class ReconciliationViewModel(
 
     private val _uiState = MutableStateFlow(ReconciliationUiState())
     val uiState: StateFlow<ReconciliationUiState> = _uiState.asStateFlow()
+    private val isActionInProgress = AtomicBoolean(false)
 
     init {
         loadDiagnosis()
+    }
+
+    private fun runGuardedAction(block: suspend () -> Unit) {
+        if (!isActionInProgress.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                isActionInProgress.set(false)
+            }
+        }
     }
 
     fun loadDiagnosis() {
@@ -134,7 +150,7 @@ class ReconciliationViewModel(
     }
 
     fun fixCandidate(item: ScannedSmsItem) {
-        viewModelScope.launch {
+        runGuardedAction {
             try {
                 val ok = reconciliationRepository.fixUnregisteredTransactions(accountId, listOf(item))
                 if (ok) {
@@ -146,6 +162,13 @@ class ReconciliationViewModel(
                         )
                     }
                     loadDiagnosis()
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            userMessage = "این تراکنش قبلاً ثبت شده یا تغییری لازم نبود.",
+                            isSuccessMessage = false
+                        )
+                    }
                 }
             } catch (e: Exception) {
                 _uiState.update {
@@ -156,7 +179,7 @@ class ReconciliationViewModel(
     }
 
     fun fixAllCandidates(items: List<ScannedSmsItem>) {
-        viewModelScope.launch {
+        runGuardedAction {
             try {
                 val ok = reconciliationRepository.fixUnregisteredTransactions(accountId, items)
                 if (ok) {
@@ -168,6 +191,13 @@ class ReconciliationViewModel(
                         )
                     }
                     loadDiagnosis()
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            userMessage = "این تراکنش‌ها قبلاً ثبت شده‌اند یا تغییری لازم نبود.",
+                            isSuccessMessage = false
+                        )
+                    }
                 }
             } catch (e: Exception) {
                 _uiState.update {
@@ -178,7 +208,7 @@ class ReconciliationViewModel(
     }
 
     fun fixBankFee(feeAmount: Long, date: Long) {
-        viewModelScope.launch {
+        runGuardedAction {
             try {
                 val ok = reconciliationRepository.fixBankFee(accountId, feeAmount, date)
                 if (ok) {
@@ -189,6 +219,13 @@ class ReconciliationViewModel(
                         )
                     }
                     loadDiagnosis()
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            userMessage = "این کارمزد بانکی قبلاً ثبت شده یا مبلغ نامعتبر است.",
+                            isSuccessMessage = false
+                        )
+                    }
                 }
             } catch (e: Exception) {
                 _uiState.update {
@@ -199,7 +236,7 @@ class ReconciliationViewModel(
     }
 
     fun fixInitialBalance(diff: Long) {
-        viewModelScope.launch {
+        runGuardedAction {
             try {
                 val ok = reconciliationRepository.fixInitialBalance(accountId, diff)
                 if (ok) {
@@ -210,6 +247,13 @@ class ReconciliationViewModel(
                         )
                     }
                     loadDiagnosis()
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            userMessage = "تغییری در مانده اولیه اعمال نشد.",
+                            isSuccessMessage = false
+                        )
+                    }
                 }
             } catch (e: Exception) {
                 _uiState.update {
@@ -226,7 +270,7 @@ class ReconciliationViewModel(
         note: String,
         date: Long
     ) {
-        viewModelScope.launch {
+        runGuardedAction {
             try {
                 val ok = reconciliationRepository.fixManualAdjustment(accountId, amount, type, categoryId, note, date)
                 if (ok) {
@@ -237,6 +281,13 @@ class ReconciliationViewModel(
                         )
                     }
                     loadDiagnosis()
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            userMessage = "این تراکنش اصلاحی قبلاً ثبت شده یا ورودی نامعتبر است.",
+                            isSuccessMessage = false
+                        )
+                    }
                 }
             } catch (e: Exception) {
                 _uiState.update {
@@ -251,7 +302,7 @@ class ReconciliationViewModel(
         date: Long,
         note: String = "تراز مانده حساب (بدون اثر بر گزارش‌ها)"
     ) {
-        viewModelScope.launch {
+        runGuardedAction {
             try {
                 val ok = reconciliationRepository.reconcileBalanceIsolated(
                     accountId = accountId,
@@ -267,6 +318,13 @@ class ReconciliationViewModel(
                         )
                     }
                     loadDiagnosis()
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            userMessage = "این تراز قبلاً ثبت شده یا اختلافی وجود ندارد.",
+                            isSuccessMessage = false
+                        )
+                    }
                 }
             } catch (e: Exception) {
                 _uiState.update {
@@ -281,7 +339,7 @@ class ReconciliationViewModel(
         date: Long,
         note: String = "تراز مستقیم با مانده بانک"
     ) {
-        viewModelScope.launch {
+        runGuardedAction {
             try {
                 val ok = reconciliationRepository.reconcileToTargetBankBalance(
                     accountId = accountId,
@@ -314,7 +372,7 @@ class ReconciliationViewModel(
     }
 
     fun deleteBalanceAdjustment(adjustmentId: Long, showMessage: Boolean = true) {
-        viewModelScope.launch {
+        runGuardedAction {
             try {
                 reconciliationRepository.deleteBalanceAdjustment(adjustmentId)
                 if (showMessage) {
@@ -335,16 +393,25 @@ class ReconciliationViewModel(
     }
 
     fun restoreBalanceAdjustment(adjustment: AccountBalanceAdjustmentEntity) {
-        viewModelScope.launch {
+        runGuardedAction {
             try {
-                reconciliationRepository.restoreBalanceAdjustment(adjustment)
-                _uiState.update {
-                    it.copy(
-                        userMessage = "تعدیل تراز مانده بازگردانی شد و موجودی مجدداً محاسبه شد.",
-                        isSuccessMessage = true
-                    )
+                val restoredId = reconciliationRepository.restoreBalanceAdjustment(adjustment)
+                if (restoredId > 0L) {
+                    _uiState.update {
+                        it.copy(
+                            userMessage = "تعدیل تراز مانده بازگردانی شد و موجودی مجدداً محاسبه شد.",
+                            isSuccessMessage = true
+                        )
+                    }
+                    loadDiagnosis()
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            userMessage = "بازگردانی تعدیل تراز مانده امکان‌پذیر نبود.",
+                            isSuccessMessage = false
+                        )
+                    }
                 }
-                loadDiagnosis()
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(userMessage = "خطا در بازگردانی تعدیل: ${e.localizedMessage}", isSuccessMessage = false)

@@ -909,12 +909,21 @@ class Phase2FinancialDependencyIntegrityTest {
         val tx = database.transactionDao().getByIdSync(txId)!!
 
         vm.deleteTransaction(tx)
+        // Wait for Room's background transaction executor to finish the delete
+        val deleteDeadline = System.currentTimeMillis() + 3_000L
+        while (!vm.hasPendingUndoSnapshot() && System.currentTimeMillis() < deleteDeadline) {
+            Thread.sleep(10)
+        }
         assertEquals(0, allTransactions().size)
 
         // Rapid repeated undo calls must restore at most ONCE
         vm.undoDelete()
         vm.undoDelete()
         vm.undoDelete()
+        val undoDeadline = System.currentTimeMillis() + 3_000L
+        while (vm.hasPendingUndoSnapshot() && System.currentTimeMillis() < undoDeadline) {
+            Thread.sleep(10)
+        }
 
         assertEquals(1, allTransactions().size)
         assertEquals(9_800_000L, balanceOf(accMellatId))

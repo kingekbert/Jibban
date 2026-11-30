@@ -111,12 +111,13 @@ class DatabaseMigration15To16Test {
         v15Db.execSQL("INSERT INTO group_expense_shares (id, groupExpenseId, personName, amount, isSettled, settledTransactionId) VALUES (4, 3, 'علی', 200000, 0, NULL)")
         openHelper.close()
 
-        // 2. Open with Room v18 + MIGRATION_15_16 -> MIGRATION_16_17 -> MIGRATION_17_18 (strictly validates migrated schema!)
+        // 2. Open with Room v19 + MIGRATION_15_16 -> MIGRATION_16_17 -> MIGRATION_17_18 -> MIGRATION_18_19 (strictly validates migrated schema!)
         val migratedDb = Room.databaseBuilder(context, FinTrackDatabase::class.java, dbName)
             .addMigrations(
                 FinTrackDatabase.MIGRATION_15_16,
                 FinTrackDatabase.MIGRATION_16_17,
-                FinTrackDatabase.MIGRATION_17_18
+                FinTrackDatabase.MIGRATION_17_18,
+                FinTrackDatabase.MIGRATION_18_19
             )
             .allowMainThreadQueries()
             .build()

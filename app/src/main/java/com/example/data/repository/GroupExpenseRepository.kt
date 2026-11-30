@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import android.database.sqlite.SQLiteConstraintException
 import androidx.room.withTransaction
 import com.example.data.local.FinTrackDatabase
 import com.example.data.local.dao.GroupExpenseDao
@@ -216,19 +217,23 @@ data class MatchedShareResult(
      */
     suspend fun settleShareWithIncomeTransaction(
         shareId: Long,
-        incomeTransaction: TransactionEntity
+        incomeTransaction: TransactionEntity,
+        alternateSmsHashes: Set<String> = emptySet()
     ): Long {
         if (shareId <= 0L) {
             throw FinancialValidationException("شناسه سهم نامعتبر است")
         }
-        if (incomeTransaction.type != TransactionType.INCOME) {
+        val normalizedTx = incomeTransaction.copy(
+            smsHash = SmsHashUtil.normalizeSmsHash(incomeTransaction.smsHash)
+        )
+        if (normalizedTx.type != TransactionType.INCOME) {
             throw FinancialValidationException("تراکنش تسویه دنگ باید از نوع درآمد باشد")
         }
-        TransactionValidator.validateTransactionStructure(incomeTransaction)
+        TransactionValidator.validateTransactionStructure(normalizedTx)
 
         return runAtomic {
             if (database != null) {
-                TransactionValidator.validateTransactionAgainstDatabase(incomeTransaction, database)
+                TransactionValidator.validateTransactionAgainstDatabase(normalizedTx, database)
             }
             val share = groupExpenseDao.getShareById(shareId)
                 ?: throw FinancialValidationException("سهم مورد نظر یافت نشد")
@@ -238,23 +243,27 @@ data class MatchedShareResult(
             if (share.amount <= 0L) {
                 throw FinancialValidationException("مبلغ سهم برای تسویه باید بزرگتر از صفر باشد")
             }
-            if (incomeTransaction.amount != share.amount) {
+            if (normalizedTx.amount != share.amount) {
                 throw FinancialValidationException("مبلغ تراکنش واریز باید دقیقاً برابر مبلغ سهم باشد")
             }
 
-            val smsHash = incomeTransaction.smsHash
-            if (!smsHash.isNullOrBlank()) {
+            val smsHash = normalizedTx.smsHash
+            if (smsHash != null || alternateSmsHashes.isNotEmpty()) {
                 val existingHashes = transactionDao.getAllSmsHashesList()
-                val hasConflict = if (SmsHashUtil.isFeeHash(smsHash)) {
-                    existingHashes.any { it == smsHash }
-                } else {
-                    SmsHashUtil.hasHashConflict(smsHash, existingHashes)
-                }
-                if (hasConflict) {
+                if (SmsHashUtil.hasAnyHashConflict(smsHash, alternateSmsHashes, existingHashes)) {
                     throw DuplicateSmsTransactionException()
                 }
             }
-            val txId = transactionDao.insert(incomeTransaction)
+            val txId = try {
+                transactionDao.insert(normalizedTx)
+            } catch (e: SQLiteConstraintException) {
+                if (e.message.orEmpty().contains("smsHash", ignoreCase = true) ||
+                    e.message.orEmpty().contains("UNIQUE", ignoreCase = true)
+                ) {
+                    throw DuplicateSmsTransactionException()
+                }
+                throw e
+            }
             if (txId <= 0L) {
                 throw IllegalStateException("خطا در ثبت تراکنش تسویه دنگ")
             }
@@ -277,28 +286,36 @@ data class MatchedShareResult(
     suspend fun saveExpenseWithSharesAtomic(
         expenseTransaction: TransactionEntity,
         shareMode: GroupExpenseShareMode,
-        shares: List<Pair<String, Long>>
+        shares: List<Pair<String, Long>>,
+        alternateSmsHashes: Set<String> = emptySet()
     ): GroupExpenseInsertResult {
-        TransactionValidator.validateGroupExpenseStructure(expenseTransaction, shares)
+        val normalizedTx = expenseTransaction.copy(
+            smsHash = SmsHashUtil.normalizeSmsHash(expenseTransaction.smsHash)
+        )
+        TransactionValidator.validateGroupExpenseStructure(normalizedTx, shares)
 
         return runAtomic {
             if (database != null) {
-                TransactionValidator.validateTransactionAgainstDatabase(expenseTransaction, database)
+                TransactionValidator.validateTransactionAgainstDatabase(normalizedTx, database)
             }
-            val smsHash = expenseTransaction.smsHash
-            if (!smsHash.isNullOrBlank()) {
+            val smsHash = normalizedTx.smsHash
+            if (smsHash != null || alternateSmsHashes.isNotEmpty()) {
                 val existingHashes = transactionDao.getAllSmsHashesList()
-                val hasConflict = if (SmsHashUtil.isFeeHash(smsHash)) {
-                    existingHashes.any { it == smsHash }
-                } else {
-                    SmsHashUtil.hasHashConflict(smsHash, existingHashes)
-                }
-                if (hasConflict) {
+                if (SmsHashUtil.hasAnyHashConflict(smsHash, alternateSmsHashes, existingHashes)) {
                     throw DuplicateSmsTransactionException()
                 }
             }
 
-            val txId = transactionDao.insert(expenseTransaction)
+            val txId = try {
+                transactionDao.insert(normalizedTx)
+            } catch (e: SQLiteConstraintException) {
+                if (e.message.orEmpty().contains("smsHash", ignoreCase = true) ||
+                    e.message.orEmpty().contains("UNIQUE", ignoreCase = true)
+                ) {
+                    throw DuplicateSmsTransactionException()
+                }
+                throw e
+            }
             if (txId <= 0L) {
                 throw IllegalStateException("خطا در ثبت تراکنش اصلی هزینه مشترک")
             }
@@ -312,7 +329,7 @@ data class MatchedShareResult(
             if (database != null) {
                 com.example.domain.debt.DebtSyncPolicy.syncAutoDebtOnInsert(
                     transactionId = txId,
-                    transaction = expenseTransaction,
+                    transaction = normalizedTx,
                     db = database
                 )
             }

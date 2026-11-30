@@ -49,7 +49,7 @@ abstract class FinTrackDatabase : RoomDatabase() {
     abstract fun accountBalanceAdjustmentDao(): com.example.data.local.dao.AccountBalanceAdjustmentDao
 
     companion object {
-        const val DATABASE_VERSION = 18
+        const val DATABASE_VERSION = 19
 
         @Volatile
         private var INSTANCE: FinTrackDatabase? = null
@@ -455,6 +455,67 @@ abstract class FinTrackDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_18_19 = object : androidx.room.migration.Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 1. Normalize blank/whitespace smsHash values to NULL (SQLite allows multiple NULLs in UNIQUE index)
+                db.execSQL(
+                    "UPDATE `transactions` SET `smsHash` = NULL " +
+                        "WHERE `smsHash` IS NOT NULL AND TRIM(`smsHash`) = ''"
+                )
+                // Trim surrounding whitespace on non-empty smsHash values
+                db.execSQL(
+                    "UPDATE `transactions` SET `smsHash` = TRIM(`smsHash`) " +
+                        "WHERE `smsHash` IS NOT NULL AND `smsHash` != TRIM(`smsHash`)"
+                )
+                // 2. Non-destructively clear smsHash on any secondary legacy duplicate rows (keeping earliest MIN(id))
+                //    so zero existing financial transactions are ever deleted during migration.
+                db.execSQL(
+                    """
+                    UPDATE `transactions`
+                    SET `smsHash` = NULL
+                    WHERE `smsHash` IS NOT NULL
+                      AND `id` NOT IN (
+                          SELECT MIN(`id`)
+                          FROM `transactions`
+                          WHERE `smsHash` IS NOT NULL
+                          GROUP BY `smsHash`
+                      )
+                    """.trimIndent()
+                )
+                db.execSQL("DROP INDEX IF EXISTS `index_transactions_smsHash`")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_transactions_smsHash` " +
+                        "ON `transactions` (`smsHash`)"
+                )
+
+                // 3. Remove invalid blank/whitespace smsHash snapshots, trim valid hashes, and deduplicate
+                //    account_balance_snapshots per (accountId, smsHash) keeping latest row MAX(id)
+                //    before creating the DB-level composite UNIQUE index.
+                db.execSQL(
+                    "DELETE FROM `account_balance_snapshots` " +
+                        "WHERE `smsHash` IS NULL OR TRIM(`smsHash`) = ''"
+                )
+                db.execSQL(
+                    "UPDATE `account_balance_snapshots` SET `smsHash` = TRIM(`smsHash`) " +
+                        "WHERE `smsHash` != TRIM(`smsHash`)"
+                )
+                db.execSQL(
+                    """
+                    DELETE FROM `account_balance_snapshots`
+                    WHERE `id` NOT IN (
+                        SELECT MAX(`id`)
+                        FROM `account_balance_snapshots`
+                        GROUP BY `accountId`, `smsHash`
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_account_balance_snapshots_accountId_smsHash` " +
+                        "ON `account_balance_snapshots` (`accountId`, `smsHash`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): FinTrackDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -476,7 +537,8 @@ abstract class FinTrackDatabase : RoomDatabase() {
                     MIGRATION_14_15,
                     MIGRATION_15_16,
                     MIGRATION_16_17,
-                    MIGRATION_17_18
+                    MIGRATION_17_18,
+                    MIGRATION_18_19
                 )
                 .build()
                 INSTANCE = instance

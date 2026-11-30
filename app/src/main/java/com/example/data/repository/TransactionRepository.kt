@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import android.database.sqlite.SQLiteConstraintException
 import androidx.room.withTransaction
 import com.example.data.local.FinTrackDatabase
 import com.example.data.local.dao.TransactionDao
@@ -95,40 +96,46 @@ class TransactionRepository(
         }
     }
 
-    suspend fun isSmsHashRegistered(smsHash: String?): Boolean = withContext(Dispatchers.IO) {
-        if (smsHash.isNullOrBlank()) return@withContext false
+    suspend fun isSmsHashRegistered(
+        smsHash: String?,
+        alternateSmsHashes: Set<String> = emptySet()
+    ): Boolean = withContext(Dispatchers.IO) {
+        val normalized = SmsHashUtil.normalizeSmsHash(smsHash)
+        if (normalized == null && alternateSmsHashes.isEmpty()) return@withContext false
         val existingHashes = transactionDao.getAllSmsHashesList()
-        if (SmsHashUtil.isFeeHash(smsHash)) {
-            existingHashes.any { it == smsHash }
-        } else {
-            SmsHashUtil.hasHashConflict(smsHash, existingHashes)
-        }
+        SmsHashUtil.hasAnyHashConflict(normalized, alternateSmsHashes, existingHashes)
     }
 
-    suspend fun insertTransaction(transaction: TransactionEntity): Long = withContext(Dispatchers.IO) {
-        TransactionValidator.validateTransactionStructure(transaction)
+    suspend fun insertTransaction(
+        transaction: TransactionEntity,
+        alternateSmsHashes: Set<String> = emptySet()
+    ): Long = withContext(Dispatchers.IO) {
+        val normalizedTx = transaction.copy(smsHash = SmsHashUtil.normalizeSmsHash(transaction.smsHash))
+        TransactionValidator.validateTransactionStructure(normalizedTx)
 
         val insertedId = FinancialWriteLock.withWriteLock {
             val checkAndInsert: suspend () -> Long = {
                 if (database != null) {
-                    TransactionValidator.validateTransactionAgainstDatabase(transaction, database)
-                    TransactionDependencyHelper.validateLinkedTransferBeforeInsert(transaction, database)
+                    TransactionValidator.validateTransactionAgainstDatabase(normalizedTx, database)
+                    TransactionDependencyHelper.validateLinkedTransferBeforeInsert(normalizedTx, database)
                 }
 
-                val hash = transaction.smsHash
-                if (!hash.isNullOrBlank()) {
+                val hash = normalizedTx.smsHash
+                if (hash != null || alternateSmsHashes.isNotEmpty()) {
                     val existingHashes = transactionDao.getAllSmsHashesList()
-                    val hasConflict = if (SmsHashUtil.isFeeHash(hash)) {
-                        existingHashes.any { it == hash }
-                    } else {
-                        SmsHashUtil.hasHashConflict(hash, existingHashes)
-                    }
-                    if (hasConflict) {
+                    if (SmsHashUtil.hasAnyHashConflict(hash, alternateSmsHashes, existingHashes)) {
                         throw DuplicateSmsTransactionException()
                     }
                 }
 
-                val id = transactionDao.insert(transaction)
+                val id = try {
+                    transactionDao.insert(normalizedTx)
+                } catch (e: SQLiteConstraintException) {
+                    if (isSmsHashUniqueConstraint(e)) {
+                        throw DuplicateSmsTransactionException()
+                    }
+                    throw e
+                }
                 if (id <= 0L) {
                     throw IllegalStateException("خطا در ثبت تراکنش در پایگاه داده")
                 }
@@ -136,7 +143,7 @@ class TransactionRepository(
                 if (database != null) {
                     DebtSyncPolicy.syncAutoDebtOnInsert(
                         transactionId = id,
-                        transaction = transaction,
+                        transaction = normalizedTx,
                         db = database
                     )
                 }
@@ -161,11 +168,18 @@ class TransactionRepository(
      */
     suspend fun insertTransferWithFee(
         transferTransaction: TransactionEntity,
-        feeTransaction: TransactionEntity? = null
+        feeTransaction: TransactionEntity? = null,
+        alternateSmsHashes: Set<String> = emptySet()
     ): TransferInsertResult = withContext(Dispatchers.IO) {
+        val normalizedTransfer = transferTransaction.copy(
+            smsHash = SmsHashUtil.normalizeSmsHash(transferTransaction.smsHash)
+        )
+        val normalizedFee = feeTransaction?.copy(
+            smsHash = SmsHashUtil.normalizeSmsHash(feeTransaction.smsHash)
+        )
         TransactionValidator.validateTransferWithOptionalFeeStructure(
-            transferTransaction = transferTransaction,
-            feeTransaction = feeTransaction
+            transferTransaction = normalizedTransfer,
+            feeTransaction = normalizedFee
         )
 
         val runAtomic: suspend (suspend () -> TransferInsertResult) -> TransferInsertResult = { block ->
@@ -180,40 +194,49 @@ class TransactionRepository(
             runAtomic {
                 if (database != null) {
                     TransactionValidator.validateTransferWithOptionalFeeAgainstDatabase(
-                        transferTransaction = transferTransaction,
-                        feeTransaction = feeTransaction,
+                        transferTransaction = normalizedTransfer,
+                        feeTransaction = normalizedFee,
                         database = database
                     )
                 }
 
                 val existingHashes = transactionDao.getAllSmsHashesList()
-                val transferHash = transferTransaction.smsHash
-                if (!transferHash.isNullOrBlank() && !SmsHashUtil.isFeeHash(transferHash)) {
-                    if (SmsHashUtil.hasHashConflict(transferHash, existingHashes)) {
+                val transferHash = normalizedTransfer.smsHash
+                if ((transferHash != null && !SmsHashUtil.isFeeHash(transferHash)) || alternateSmsHashes.isNotEmpty()) {
+                    if (SmsHashUtil.hasAnyHashConflict(transferHash, alternateSmsHashes, existingHashes)) {
                         throw DuplicateSmsTransactionException()
                     }
                 }
 
-                val feeHash = feeTransaction?.smsHash
-                if (!feeHash.isNullOrBlank()) {
-                    val feeConflict = if (SmsHashUtil.isFeeHash(feeHash)) {
-                        existingHashes.any { it == feeHash }
-                    } else {
-                        SmsHashUtil.hasHashConflict(feeHash, existingHashes)
-                    }
-                    if (feeConflict) {
+                val feeHash = normalizedFee?.smsHash
+                if (feeHash != null) {
+                    if (SmsHashUtil.hasAnyHashConflict(feeHash, emptySet(), existingHashes)) {
                         throw DuplicateSmsTransactionException()
                     }
                 }
 
-                val transferId = transactionDao.insert(transferTransaction.copy(linkedTransferId = null))
+                val transferId = try {
+                    transactionDao.insert(normalizedTransfer.copy(linkedTransferId = null))
+                } catch (e: SQLiteConstraintException) {
+                    if (isSmsHashUniqueConstraint(e)) {
+                        throw DuplicateSmsTransactionException()
+                    }
+                    throw e
+                }
                 if (transferId <= 0L) {
                     throw IllegalStateException("خطا در ثبت تراکنش انتقال")
                 }
 
-                val feeId = if (feeTransaction != null) {
-                    val linkedFee = feeTransaction.copy(linkedTransferId = transferId)
-                    val insertedFeeId = transactionDao.insert(linkedFee)
+                val feeId = if (normalizedFee != null) {
+                    val linkedFee = normalizedFee.copy(linkedTransferId = transferId)
+                    val insertedFeeId = try {
+                        transactionDao.insert(linkedFee)
+                    } catch (e: SQLiteConstraintException) {
+                        if (isSmsHashUniqueConstraint(e)) {
+                            throw DuplicateSmsTransactionException()
+                        }
+                        throw e
+                    }
                     if (insertedFeeId <= 0L) {
                         throw IllegalStateException("خطا در ثبت تراکنش کارمزد")
                     }
@@ -232,33 +255,46 @@ class TransactionRepository(
         }
     }
 
+    private fun isSmsHashUniqueConstraint(e: SQLiteConstraintException): Boolean {
+        val msg = e.message.orEmpty()
+        return msg.contains("smsHash", ignoreCase = true) || msg.contains("UNIQUE", ignoreCase = true)
+    }
+
     suspend fun insert(transaction: TransactionEntity): Long = insertTransaction(transaction)
 
     suspend fun updateTransaction(transaction: TransactionEntity) = withContext(Dispatchers.IO) {
-        TransactionValidator.validateForUpdateStructure(transaction)
+        val normalizedInput = transaction.copy(smsHash = SmsHashUtil.normalizeSmsHash(transaction.smsHash))
+        TransactionValidator.validateForUpdateStructure(normalizedInput)
 
         FinancialWriteLock.withWriteLock {
             val performUpdate: suspend () -> Unit = {
                 if (database != null) {
-                    TransactionValidator.validateTransactionAgainstDatabase(transaction, database)
-                    val existing = transactionDao.getByIdSync(transaction.id)
+                    TransactionValidator.validateTransactionAgainstDatabase(normalizedInput, database)
+                    val existing = transactionDao.getByIdSync(normalizedInput.id)
                         ?: throw FinancialValidationException("تراکنش مورد نظر برای ویرایش یافت نشد")
 
-                    TransactionDependencyHelper.validateSmsHashForUpdate(existing, transaction, database)
+                    TransactionDependencyHelper.validateSmsHashForUpdate(existing, normalizedInput, database)
                     val normalizedUpdated = TransactionDependencyHelper.normalizeIfCompanionFeeEdit(
                         existing = existing,
-                        updated = transaction,
+                        updated = normalizedInput,
                         db = database
                     )
 
-                    transactionDao.update(normalizedUpdated)
+                    try {
+                        transactionDao.update(normalizedUpdated)
+                    } catch (e: SQLiteConstraintException) {
+                        if (isSmsHashUniqueConstraint(e)) {
+                            throw DuplicateSmsTransactionException()
+                        }
+                        throw e
+                    }
                     TransactionDependencyHelper.reconcileDependentsAfterUpdate(
                         existing = existing,
                         updated = normalizedUpdated,
                         db = database
                     )
                 } else {
-                    transactionDao.update(transaction)
+                    transactionDao.update(normalizedInput)
                 }
             }
 
@@ -282,26 +318,34 @@ class TransactionRepository(
         shareMode: GroupExpenseShareMode,
         shares: List<Pair<String, Long>>
     ) = withContext(Dispatchers.IO) {
-        TransactionValidator.validateForUpdateStructure(transaction)
+        val normalizedInput = transaction.copy(smsHash = SmsHashUtil.normalizeSmsHash(transaction.smsHash))
+        TransactionValidator.validateForUpdateStructure(normalizedInput)
         if (isGroupExpense) {
-            TransactionValidator.validateGroupExpenseStructure(transaction, shares)
+            TransactionValidator.validateGroupExpenseStructure(normalizedInput, shares)
         }
 
         FinancialWriteLock.withWriteLock {
             val performAtomicUpdate: suspend () -> Unit = {
                 if (database != null) {
-                    TransactionValidator.validateTransactionAgainstDatabase(transaction, database)
-                    val existing = transactionDao.getByIdSync(transaction.id)
+                    TransactionValidator.validateTransactionAgainstDatabase(normalizedInput, database)
+                    val existing = transactionDao.getByIdSync(normalizedInput.id)
                         ?: throw FinancialValidationException("تراکنش مورد نظر برای ویرایش یافت نشد")
 
-                    TransactionDependencyHelper.validateSmsHashForUpdate(existing, transaction, database)
+                    TransactionDependencyHelper.validateSmsHashForUpdate(existing, normalizedInput, database)
                     val normalizedUpdated = TransactionDependencyHelper.normalizeIfCompanionFeeEdit(
                         existing = existing,
-                        updated = transaction,
+                        updated = normalizedInput,
                         db = database
                     )
 
-                    transactionDao.update(normalizedUpdated)
+                    try {
+                        transactionDao.update(normalizedUpdated)
+                    } catch (e: SQLiteConstraintException) {
+                        if (isSmsHashUniqueConstraint(e)) {
+                            throw DuplicateSmsTransactionException()
+                        }
+                        throw e
+                    }
                     TransactionDependencyHelper.reconcileDependentsAfterUpdate(
                         existing = existing,
                         updated = normalizedUpdated,

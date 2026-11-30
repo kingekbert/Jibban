@@ -17,7 +17,8 @@ import androidx.room.PrimaryKey
     ],
     indices = [
         Index(value = ["accountId"]),
-        Index(value = ["accountId", "smsDate"])
+        Index(value = ["accountId", "smsDate"]),
+        Index(value = ["accountId", "smsHash"], unique = true)
     ]
 )
 data class AccountBalanceSnapshotEntity(

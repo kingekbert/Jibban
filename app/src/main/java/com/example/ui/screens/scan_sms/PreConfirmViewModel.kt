@@ -65,7 +65,9 @@ data class PreConfirmUiState(
     val detectedTransfer: com.example.util.DetectedTransfer? = null,
     // Balance Reconciliation
     val balance: Long? = null,
-    val balanceDiff: Long? = null
+    val balanceDiff: Long? = null,
+    // Ambiguous multi-account same-bank candidates (shown for 1-tap confirmation when SMS omits card digits)
+    val ambiguousCandidateAccounts: List<AccountEntity> = emptyList()
 )
 
 class PreConfirmViewModel(
@@ -80,9 +82,11 @@ class PreConfirmViewModel(
     private val _uiState = MutableStateFlow(PreConfirmUiState())
     val uiState: StateFlow<PreConfirmUiState> = _uiState.asStateFlow()
     private val isSavingGuard = AtomicBoolean(false)
+    private var sourceItem: ScannedSmsItem? = null
 
     fun initFromItem(item: ScannedSmsItem?) {
         val targetItem = item ?: ScanSmsDataHolder.selectedItem ?: return
+        sourceItem = targetItem
         val finalAmount = targetItem.parsedSms.amount ?: 0L
         val type = targetItem.parsedSms.transactionType ?: TransactionType.EXPENSE
         val rawDate = targetItem.parsedSms.date ?: targetItem.date
@@ -146,29 +150,60 @@ class PreConfirmViewModel(
             try {
                 val allAccs = try { accountRepository.allAccounts.first() } catch (e: Exception) { emptyList() }
                 val allSenders = try { accountSmsSenderRepository?.getAllSendersList() ?: emptyList() } catch (e: Exception) { emptyList() }
-                var matchedAccount: AccountEntity? = null
+                val extractedBalance = targetItem.parsedSms.balance
+                    ?: com.example.util.PatternMatcher.extractBalanceFromText(targetItem.rawText)
 
-                if (targetItem.sender.isNotBlank() && allSenders.isNotEmpty()) {
-                    matchedAccount = com.example.util.SmsAccountMatcher.findAccountForSender(targetItem.sender, allAccs, allSenders)
+                val preMatchedAccount = targetItem.matchedAccountId?.let { preMatchedId ->
+                    allAccs.find { it.id == preMatchedId }
                 }
 
-                if (matchedAccount == null && !finalAccountIdent.isNullOrBlank()) {
-                    matchedAccount = allAccs.find { acc ->
-                        (acc.cardNumber != null && acc.cardNumber.contains(finalAccountIdent)) ||
-                        (acc.shabaNumber != null && acc.shabaNumber.contains(finalAccountIdent)) ||
-                        acc.name.contains(finalAccountIdent)
+                var resolution = if (preMatchedAccount != null) {
+                    com.example.util.AccountResolutionResult(
+                        resolvedAccount = preMatchedAccount,
+                        candidateAccounts = listOf(preMatchedAccount),
+                        isAmbiguous = false
+                    )
+                } else {
+                    com.example.util.SmsAccountMatcher.resolveAccountWithCandidates(
+                        smsSender = targetItem.sender,
+                        accountIdent = finalAccountIdent.orEmpty(),
+                        bankName = finalBankName.orEmpty(),
+                        allAccounts = allAccs,
+                        allSenders = allSenders
+                    )
+                }
+
+                if (resolution.isAmbiguous &&
+                    resolution.candidateAccounts.size >= 2 &&
+                    extractedBalance != null &&
+                    transferAmount > 0L &&
+                    finalType != TransactionType.TRANSFER
+                ) {
+                    val candidateBalances = resolution.candidateAccounts.mapNotNull { candidate ->
+                        accountRepository.calculateAppBalanceAtDate(candidate.id, finalDate)
+                            ?.let { candidate.id to it }
+                    }.toMap()
+                    if (candidateBalances.isNotEmpty()) {
+                        resolution = com.example.util.SmsAccountMatcher.resolveAccountWithCandidates(
+                            smsSender = targetItem.sender,
+                            accountIdent = finalAccountIdent.orEmpty(),
+                            bankName = finalBankName.orEmpty(),
+                            allAccounts = allAccs,
+                            allSenders = allSenders,
+                            smsBalance = extractedBalance,
+                            transactionAmount = transferAmount,
+                            transactionType = finalType,
+                            candidateBalancesAtSmsDate = candidateBalances
+                        )
                     }
                 }
 
-                if (matchedAccount == null && !finalBankName.isNullOrBlank()) {
-                    matchedAccount = allAccs.find { acc ->
-                        acc.name.contains(finalBankName, ignoreCase = true) ||
-                        (finalBankName.contains("ملی") && acc.name.contains("ملی")) ||
-                        (finalBankName.contains("رسالت") && acc.name.contains("رسالت")) ||
-                        (finalBankName.contains("تجارت") && acc.name.contains("تجارت")) ||
-                        (finalBankName.contains("ملت") && acc.name.contains("ملت")) ||
-                        (finalBankName.contains("دی") && acc.name.contains("دی"))
-                    }
+                val matchedAccount: AccountEntity? = resolution.resolvedAccount
+                val ambiguousCandidates = when {
+                    matchedAccount != null -> emptyList()
+                    resolution.isAmbiguous && resolution.candidateAccounts.size >= 2 -> resolution.candidateAccounts
+                    targetItem.ambiguousAccountIds.size >= 2 -> allAccs.filter { it.id in targetItem.ambiguousAccountIds }
+                    else -> emptyList()
                 }
 
                 val actualDefaultAccId = if (openAsTransfer && detectedTransfer?.sourceAccount != null) {
@@ -203,7 +238,8 @@ class PreConfirmViewModel(
                         selectedToAccountId = defaultToAccId,
                         categories = filteredCats,
                         selectedCategoryId = selectedCatId,
-                        recentPersonNames = recentNames
+                        recentPersonNames = recentNames,
+                        ambiguousCandidateAccounts = ambiguousCandidates
                     )
                 }
             } catch (e: Exception) {
@@ -484,13 +520,24 @@ class PreConfirmViewModel(
                         null
                     }
 
+                    val alternateHashes = buildAlternateSmsHashes(currentState)
                     val transferResult = addTransactionUseCase.addTransferWithOptionalFee(
                         transferTransaction = transferTx,
-                        feeTransaction = feeTx
+                        feeTransaction = feeTx,
+                        alternateSmsHashes = alternateHashes
                     )
 
                     if (transferResult.isSuccess) {
-                        recordSnapshotIfPresent(accId, currentState.dateTimestamp, currentState.smsHash)
+                        val detectedTr = currentState.detectedTransfer
+                        if (detectedTr != null) {
+                            recordTransferLegSnapshots(
+                                transfer = detectedTr,
+                                sourceAccountId = accId,
+                                destAccountId = toAccId
+                            )
+                        } else {
+                            recordSnapshotIfPresent(accId, currentState.dateTimestamp, currentState.smsHash)
+                        }
                         _uiState.update {
                             it.copy(
                                 isSaving = false,
@@ -587,9 +634,13 @@ class PreConfirmViewModel(
                     smsHash = currentState.smsHash.ifBlank { null }
                 )
 
+                val alternateHashes = buildAlternateSmsHashes(currentState)
+
                 // If Income and Settle Dong is enabled with matched share, settle atomically
                 if (currentState.transactionType == TransactionType.INCOME && currentState.settleDongEnabled && currentState.selectedMatchedDongId != null) {
-                    if (currentState.smsHash.isNotBlank() && addTransactionUseCase.isSmsAlreadyRegistered(currentState.smsHash)) {
+                    if (currentState.smsHash.isNotBlank() &&
+                        addTransactionUseCase.isSmsAlreadyRegistered(currentState.smsHash, alternateHashes)
+                    ) {
                         _uiState.update {
                             it.copy(
                                 isSaving = false,
@@ -601,7 +652,8 @@ class PreConfirmViewModel(
                     }
                     groupExpenseRepository.settleShareWithIncomeTransaction(
                         shareId = currentState.selectedMatchedDongId,
-                        incomeTransaction = transaction
+                        incomeTransaction = transaction,
+                        alternateSmsHashes = alternateHashes
                     )
                     recordSnapshotIfPresent(accId, currentState.dateTimestamp, currentState.smsHash)
                     _uiState.update { it.copy(isSaving = false, isSavedSuccess = true, errorMessage = null) }
@@ -618,7 +670,8 @@ class PreConfirmViewModel(
                         expenseTransaction = transaction,
                         shareMode = currentState.groupShareMode,
                         shares = finalShares.map { it.name to it.amount },
-                        repositoryOverride = groupExpenseRepository
+                        repositoryOverride = groupExpenseRepository,
+                        alternateSmsHashes = alternateHashes
                     )
                     if (res.isSuccess) {
                         recordSnapshotIfPresent(accId, currentState.dateTimestamp, currentState.smsHash)
@@ -635,8 +688,8 @@ class PreConfirmViewModel(
                     return@launch
                 }
 
-                // Standard transaction registration (atomically guards smsHash inside repository)
-                val res = addTransactionUseCase(transaction)
+                // Standard transaction registration (atomically guards smsHash + legacy hashes inside repository)
+                val res = addTransactionUseCase(transaction, alternateSmsHashes = alternateHashes)
                 if (res.isSuccess) {
                     recordSnapshotIfPresent(accId, currentState.dateTimestamp, currentState.smsHash)
                     _uiState.update { it.copy(isSaving = false, isSavedSuccess = true, errorMessage = null) }
@@ -661,6 +714,81 @@ class PreConfirmViewModel(
                 }
             } finally {
                 isSavingGuard.set(false)
+            }
+        }
+    }
+
+    private fun buildAlternateSmsHashes(currentState: PreConfirmUiState): Set<String> {
+        val result = mutableSetOf<String>()
+        val transfer = currentState.detectedTransfer
+        if (currentState.transactionType == TransactionType.TRANSFER && transfer != null) {
+            listOf(transfer.withdrawalItem, transfer.depositItem).forEach { leg ->
+                val legAmt = leg.parsedSms.amount
+                if (legAmt != null && legAmt > 0L) {
+                    val legDate = leg.parsedSms.date ?: leg.date
+                    val legIdent = leg.parsedSms.accountIdentifier?.trim().orEmpty()
+                    result.addAll(
+                        com.example.util.SmsHashUtil.buildLegacyHashes(
+                            sender = leg.sender,
+                            amount = legAmt,
+                            date = legDate,
+                            text = leg.rawText,
+                            accountIdentifier = legIdent
+                        )
+                    )
+                }
+            }
+            return result
+        }
+
+        val item = sourceItem
+        if (item != null && currentState.smsHash.isNotBlank()) {
+            val origAmt = item.parsedSms.amount ?: currentState.amount
+            val origDate = item.parsedSms.date ?: item.date
+            val origIdent = item.parsedSms.accountIdentifier?.trim() ?: currentState.accountIdent.orEmpty()
+            result.addAll(
+                com.example.util.SmsHashUtil.buildLegacyHashes(
+                    sender = item.sender,
+                    amount = origAmt,
+                    date = origDate,
+                    text = item.rawText,
+                    accountIdentifier = origIdent
+                )
+            )
+        }
+        return result
+    }
+
+    private suspend fun recordTransferLegSnapshots(
+        transfer: com.example.util.DetectedTransfer,
+        sourceAccountId: Long,
+        destAccountId: Long
+    ) {
+        val wBal = transfer.withdrawalItem.parsedSms.balance
+            ?: com.example.util.PatternMatcher.extractBalanceFromText(transfer.withdrawalItem.rawText)
+        if (wBal != null && wBal >= 0L) {
+            val wDate = transfer.withdrawalItem.parsedSms.date ?: transfer.withdrawalItem.date
+            runCatching {
+                reconciliationRepository?.recordSnapshot(
+                    accountId = sourceAccountId,
+                    smsDate = wDate,
+                    balance = wBal,
+                    smsHash = transfer.withdrawalItem.smsHash
+                )
+            }
+        }
+
+        val dBal = transfer.depositItem.parsedSms.balance
+            ?: com.example.util.PatternMatcher.extractBalanceFromText(transfer.depositItem.rawText)
+        if (dBal != null && dBal >= 0L) {
+            val dDate = transfer.depositItem.parsedSms.date ?: transfer.depositItem.date
+            runCatching {
+                reconciliationRepository?.recordSnapshot(
+                    accountId = destAccountId,
+                    smsDate = dDate,
+                    balance = dBal,
+                    smsHash = transfer.depositItem.smsHash
+                )
             }
         }
     }

@@ -43,6 +43,8 @@ interface WidgetRegistrationGateway {
     fun findPendingItem(smsHash: String): ScannedSmsItem?
     fun removePendingItem(smsHash: String)
     suspend fun isSmsHashRegistered(smsHash: String): Boolean
+    suspend fun isSmsHashRegistered(smsHash: String, alternateHashes: Set<String>): Boolean =
+        isSmsHashRegistered(smsHash)
     suspend fun getAllAccounts(): List<AccountEntity>
     suspend fun getAllCategories(): List<CategoryEntity>
     fun resolveFallbackCategory(
@@ -52,7 +54,15 @@ interface WidgetRegistrationGateway {
     ): CategoryEntity?
     fun rememberLastUsedCategory(txType: TransactionType, categoryId: Long)
     suspend fun trySettleMatchingDongShare(transaction: TransactionEntity): Boolean
+    suspend fun trySettleMatchingDongShare(
+        transaction: TransactionEntity,
+        alternateHashes: Set<String>
+    ): Boolean = trySettleMatchingDongShare(transaction)
     suspend fun insertTransaction(transaction: TransactionEntity): Result<Long>
+    suspend fun insertTransaction(
+        transaction: TransactionEntity,
+        alternateHashes: Set<String>
+    ): Result<Long> = insertTransaction(transaction)
     suspend fun recordBalanceSnapshot(accountId: Long, smsDate: Long, balance: Long, smsHash: String)
 }
 
@@ -109,13 +119,7 @@ class WidgetQuickRegisterEngine(
                 }
             }
 
-            // 5. Guard against duplicate registration across app/widget paths
-            if (gateway.isSmsHashRegistered(normalizedHash)) {
-                gateway.removePendingItem(normalizedHash)
-                return WidgetRegisterResult.Duplicate
-            }
-
-            // 6. Extract & validate authoritative fields strictly from pendingItem (never from Intent)
+            // 5. Extract & validate authoritative fields strictly from pendingItem (never from Intent)
             val parsed = pendingItem.parsedSms
             val amount = parsed.amount ?: 0L
             if (amount <= 0L) {
@@ -137,6 +141,19 @@ class WidgetQuickRegisterEngine(
             val accountIdent = parsed.accountIdentifier?.trim().orEmpty()
             val rawNote = parsed.rawDescription?.trim().orEmpty()
             val note = if (rawNote == "برداشت" || rawNote == "واریز") "" else rawNote
+
+            // 6. Guard against duplicate registration across app/widget paths (primary + legacy hashes)
+            val legacyHashes = com.example.util.SmsHashUtil.buildLegacyHashes(
+                sender = pendingItem.sender,
+                amount = amount,
+                date = resolvedDate,
+                text = pendingItem.rawText,
+                accountIdentifier = accountIdent
+            )
+            if (gateway.isSmsHashRegistered(normalizedHash, legacyHashes)) {
+                gateway.removePendingItem(normalizedHash)
+                return WidgetRegisterResult.Duplicate
+            }
 
             // 7. Resolve & strictly validate a reliable existing Account in the database
             val allAccounts = gateway.getAllAccounts()
@@ -194,7 +211,7 @@ class WidgetQuickRegisterEngine(
             var savedTransactionId: Long? = null
             if (txType == TransactionType.INCOME) {
                 val settled = try {
-                    gateway.trySettleMatchingDongShare(transaction)
+                    gateway.trySettleMatchingDongShare(transaction, legacyHashes)
                 } catch (_: DuplicateSmsTransactionException) {
                     gateway.removePendingItem(normalizedHash)
                     return WidgetRegisterResult.Duplicate
@@ -206,7 +223,7 @@ class WidgetQuickRegisterEngine(
 
             if (savedTransactionId == null) {
                 val insertResult = try {
-                    gateway.insertTransaction(transaction)
+                    gateway.insertTransaction(transaction, legacyHashes)
                 } catch (_: DuplicateSmsTransactionException) {
                     gateway.removePendingItem(normalizedHash)
                     return WidgetRegisterResult.Duplicate
@@ -221,9 +238,9 @@ class WidgetQuickRegisterEngine(
                 savedTransactionId = insertResult.getOrNull() ?: 0L
             }
 
-            // 11. Record authoritative balance snapshot if available
+            // 11. Record authoritative balance snapshot if available (including 0-Rial balance)
             val extractedBalance = parsed.balance
-            if (extractedBalance != null && extractedBalance > 0L) {
+            if (extractedBalance != null && extractedBalance >= 0L) {
                 try {
                     gateway.recordBalanceSnapshot(
                         accountId = matchedAccount.id,
@@ -415,6 +432,12 @@ object WidgetQuickRegister {
             override suspend fun isSmsHashRegistered(smsHash: String): Boolean =
                 appModule.transactionRepository.isSmsHashRegistered(smsHash)
 
+            override suspend fun isSmsHashRegistered(
+                smsHash: String,
+                alternateHashes: Set<String>
+            ): Boolean =
+                appModule.transactionRepository.isSmsHashRegistered(smsHash, alternateHashes)
+
             override suspend fun getAllAccounts(): List<AccountEntity> =
                 appModule.accountRepository.getAllAccountsList()
 
@@ -432,7 +455,13 @@ object WidgetQuickRegister {
                 CategoryGuesser.saveLastUsedCategory(appContext, txType, categoryId)
             }
 
-            override suspend fun trySettleMatchingDongShare(transaction: TransactionEntity): Boolean {
+            override suspend fun trySettleMatchingDongShare(transaction: TransactionEntity): Boolean =
+                trySettleMatchingDongShare(transaction, emptySet())
+
+            override suspend fun trySettleMatchingDongShare(
+                transaction: TransactionEntity,
+                alternateHashes: Set<String>
+            ): Boolean {
                 val matchingShares = try {
                     appModule.groupExpenseRepository.findMatchingOpenShares(transaction.amount)
                 } catch (_: Exception) {
@@ -442,7 +471,8 @@ object WidgetQuickRegister {
                 return try {
                     appModule.groupExpenseRepository.settleShareWithIncomeTransaction(
                         shareId = bestMatch.share.id,
-                        incomeTransaction = transaction
+                        incomeTransaction = transaction,
+                        alternateSmsHashes = alternateHashes
                     )
                     true
                 } catch (e: DuplicateSmsTransactionException) {
@@ -454,6 +484,12 @@ object WidgetQuickRegister {
 
             override suspend fun insertTransaction(transaction: TransactionEntity): Result<Long> =
                 appModule.addTransactionUseCase(transaction)
+
+            override suspend fun insertTransaction(
+                transaction: TransactionEntity,
+                alternateHashes: Set<String>
+            ): Result<Long> =
+                appModule.addTransactionUseCase(transaction, alternateSmsHashes = alternateHashes)
 
             override suspend fun recordBalanceSnapshot(
                 accountId: Long,

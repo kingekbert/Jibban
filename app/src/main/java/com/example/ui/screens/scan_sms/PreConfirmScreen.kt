@@ -582,6 +582,110 @@ fun PreConfirmScreen(
                 }
             }
 
+            // 3.5. Ambiguous or Unmatched Account Selector Card (1-tap confirmation when SMS has no card digits)
+            if (state.transactionType != TransactionType.TRANSFER &&
+                state.selectedAccountId == null &&
+                state.accounts.isNotEmpty()
+            ) {
+                item {
+                    val hasCandidates = state.ambiguousCandidateAccounts.isNotEmpty()
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pre_confirm_account_selection_card"),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = if (hasCandidates) {
+                                        "چند حساب مرتبط با این بانک یافت شد"
+                                    } else {
+                                        "حساب بانکی این پیامک مشخص نیست"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            Text(
+                                text = if (hasCandidates) {
+                                    "پیامک شماره کارت یا حساب مشخصی ندارد؛ برای جلوگیری از ثبت اشتباه، حساب مربوطه را انتخاب کنید:"
+                                } else {
+                                    "لطفاً حساب بانکی مربوط به این تراکنش را انتخاب کنید."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (hasCandidates) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    state.ambiguousCandidateAccounts.forEach { candidate ->
+                                        val last4 = candidate.cardNumber?.filter { it.isDigit() }?.takeLast(4)
+                                            ?.takeIf { it.length == 4 }
+                                        OutlinedButton(
+                                            onClick = { viewModel.setSelectedAccount(candidate.id) },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("pre_confirm_candidate_account_${candidate.id}"),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.AccountBalance,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = if (last4 != null) {
+                                                    "${candidate.name} (کارت ${last4.toPersianDigits()})"
+                                                } else {
+                                                    candidate.name
+                                                },
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { showAccountPickerSheet = true },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("pre_confirm_choose_account_button"),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AccountBalance,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("انتخاب حساب بانکی", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // 4. Streamlined Transaction Summary Card (Bank/Account + Detected Type + Amount + Date/Time)
             item {
                 val isTransfer = state.transactionType == TransactionType.TRANSFER

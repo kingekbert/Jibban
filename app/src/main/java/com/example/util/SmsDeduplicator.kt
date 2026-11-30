@@ -183,20 +183,30 @@ object SmsDeduplicator {
         val cleanCard = TransferDetector.sanitizeDigits(card)
         val cleanShaba = TransferDetector.sanitizeDigits(shaba)
 
-        val matchesCard = cleanIdent.isNotBlank() && cleanCard.isNotBlank() && (
+        val matchesCard = cleanIdent.length >= 4 && cleanCard.isNotBlank() && (
             cleanCard.contains(cleanIdent) ||
                 (cleanCard.length >= 4 && cleanIdent.contains(cleanCard.takeLast(4)))
             )
-        val matchesShaba = cleanIdent.isNotBlank() && cleanShaba.isNotBlank() && (
+        val matchesShaba = cleanIdent.length >= 4 && cleanShaba.isNotBlank() && (
             cleanShaba.contains(cleanIdent) || cleanIdent.contains(cleanShaba)
             )
         val matchesIdentInName = ident.isNotBlank() && name != null && (
             name.contains(ident, ignoreCase = true) || ident.contains(name, ignoreCase = true)
             )
+        if (matchesCard || matchesShaba || matchesIdentInName) {
+            return true
+        }
+
+        // If SMS carries an explicit 4+ digit card/account identifier AND the account has configured
+        // card/shaba digits that did NOT match, do not fall back to matching by bank name alone.
+        if (cleanIdent.length >= 4 && (cleanCard.length >= 4 || cleanShaba.length >= 4)) {
+            return false
+        }
+
         val matchesBank = bankName.isNotBlank() && name != null && (
             name.contains(bankName, ignoreCase = true) || bankName.contains(name, ignoreCase = true)
             )
 
-        return matchesCard || matchesShaba || matchesIdentInName || matchesBank
+        return matchesBank
     }
 }

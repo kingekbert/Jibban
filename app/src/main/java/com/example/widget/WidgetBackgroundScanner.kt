@@ -28,11 +28,7 @@ object WidgetBackgroundScanner {
     }
 
     private fun isOtpSms(text: String): Boolean {
-        val otpKeywords = listOf(
-            "رمز پویا", "رمز یکبار", "کد تایید", "کد فعالسازی", "رمز اینترنتی",
-            "رمز دوم", "کد ورود", "کد احراز", "کد صحت", "کد ثبت نام", "کد تائید"
-        )
-        return otpKeywords.any { text.contains(it, ignoreCase = true) }
+        return com.example.util.SmsParser.isNonTransactionOrOtpSms(text)
     }
 
     suspend fun performBackgroundScan(context: Context) = withContext(Dispatchers.IO) {
@@ -111,6 +107,7 @@ object WidgetBackgroundScanner {
             val scannedUnregistered = mutableListOf<ScannedSmsItem>()
             val consumedManualTxIds = mutableSetOf<Long>()
             val seenHashes = mutableSetOf<String>()
+            val ignoredHashes = com.example.util.IgnoredSmsStore.getIgnoredHashes(context)
 
             val cursor = context.contentResolver.query(
                 uri, projection, selection, selectionArgs, "date DESC"
@@ -129,13 +126,25 @@ object WidgetBackgroundScanner {
                     if (body.isNullOrBlank()) continue
                     if (isOtpSms(body)) continue
 
-                    val (parsed, senderAccount) = com.example.util.SmsAccountMatcher.parseSmsWithSenderPriority(
+                    val (parsed, resolution) = com.example.util.SmsAccountMatcher.parseSmsWithSenderPriorityAndResolution(
                         body = body,
                         smsSender = sender,
                         allAccounts = allAccounts,
                         allSenders = allSenders,
-                        patterns = patterns
+                        patterns = patterns,
+                        balanceProvider = { candidateIds ->
+                            val candidateTs = com.example.util.PatternMatcher.resolveReliableSmsTimestamp(
+                                parsedDate = null,
+                                smsText = body,
+                                receivedAt = date
+                            )
+                            candidateIds.mapNotNull { candidateId ->
+                                appModule.accountRepository.calculateAppBalanceAtDate(candidateId, candidateTs)
+                                    ?.let { candidateId to it }
+                            }.toMap()
+                        }
                     )
+                    val matchedAcc = resolution.resolvedAccount
                     val amt = parsed.amount
                     val smsDate = com.example.util.PatternMatcher.resolveReliableSmsTimestamp(
                         parsedDate = parsed.date,
@@ -148,12 +157,14 @@ object WidgetBackgroundScanner {
                         val accountIdent = parsed.accountIdentifier?.trim() ?: ""
                         val bankName = parsed.bankName?.trim() ?: ""
 
-                        val effectiveAccountIdent = if (accountIdent.isNotBlank()) accountIdent else (senderAccount?.cardNumber?.takeLast(4) ?: "")
-                        val effectiveBankName = if (bankName.isNotBlank()) bankName else (senderAccount?.name ?: "")
+                        val effectiveAccountIdent = if (accountIdent.isNotBlank()) accountIdent else (matchedAcc?.cardNumber?.takeLast(4) ?: "")
+                        val effectiveBankName = if (bankName.isNotBlank()) bankName else (matchedAcc?.name ?: "")
+                        val extractedBalance = parsed.balance ?: com.example.util.PatternMatcher.extractBalanceFromText(body)
                         val effectiveParsed = parsed.copy(
-                            bankName = if (parsed.bankName.isNullOrBlank()) senderAccount?.name else parsed.bankName,
-                            accountIdentifier = if (parsed.accountIdentifier.isNullOrBlank()) (senderAccount?.cardNumber?.takeLast(4) ?: "") else parsed.accountIdentifier,
-                            date = smsDate
+                            bankName = if (parsed.bankName.isNullOrBlank()) matchedAcc?.name else parsed.bankName,
+                            accountIdentifier = if (parsed.accountIdentifier.isNullOrBlank()) (matchedAcc?.cardNumber?.takeLast(4) ?: "") else parsed.accountIdentifier,
+                            date = smsDate,
+                            balance = extractedBalance
                         )
 
                         val hash = SmsHashUtil.calculateHash(
@@ -165,11 +176,14 @@ object WidgetBackgroundScanner {
                             accountIdentifier = effectiveAccountIdent
                         )
 
-                        if (!seenHashes.add(hash)) continue
+                        if (hash in ignoredHashes || !seenHashes.add(hash)) continue
 
-                        val legacyHashes = setOf(
-                            SmsHashUtil.calculateLegacyV1Hash(sender, amt, smsDate, body),
-                            SmsHashUtil.calculateLegacySimpleHash(amt, smsDate, effectiveAccountIdent)
+                        val legacyHashes = SmsHashUtil.buildLegacyHashes(
+                            sender = sender,
+                            amount = amt,
+                            date = smsDate,
+                            text = body,
+                            accountIdentifier = effectiveAccountIdent
                         )
 
                         val isRegistered = SmsDeduplicator.isSmsRegistered(
@@ -179,7 +193,7 @@ object WidgetBackgroundScanner {
                                 date = smsDate,
                                 primaryHash = hash,
                                 legacyHashes = legacyHashes,
-                                matchedAccountId = senderAccount?.id,
+                                matchedAccountId = matchedAcc?.id,
                                 accountIdent = effectiveAccountIdent,
                                 bankName = effectiveBankName
                             ),
@@ -199,7 +213,10 @@ object WidgetBackgroundScanner {
                                     isRecognized = true,
                                     isRegistered = false,
                                     sender = sender,
-                                    matchedAccountId = senderAccount?.id
+                                    matchedAccountId = matchedAcc?.id,
+                                    receivedAt = date,
+                                    ambiguousAccountIds = if (resolution.isAmbiguous) resolution.candidateAccounts.map { it.id } else emptyList(),
+                                    isAccountAmbiguous = resolution.isAmbiguous
                                 )
                             )
                         }

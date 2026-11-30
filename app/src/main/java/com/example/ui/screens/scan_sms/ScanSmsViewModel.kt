@@ -30,7 +30,9 @@ data class ScannedSmsItem(
     val sender: String = "",
     val balanceDiff: Long? = null,
     val matchedAccountId: Long? = null,
-    val receivedAt: Long = 0L
+    val receivedAt: Long = 0L,
+    val ambiguousAccountIds: List<Long> = emptyList(),
+    val isAccountAmbiguous: Boolean = false
 )
 
 data class AccountReconciliationAlert(
@@ -196,14 +198,26 @@ class ScanSmsViewModel(
                             // 1. Filter out OTP / Second Passwords / Verification codes
                             if (isOtpSms(body)) continue
 
-                            // 2. Parse SMS with sender priority (Account's patterns first, fallback to all patterns)
-                            val (parsed, senderAccount) = com.example.util.SmsAccountMatcher.parseSmsWithSenderPriority(
+                            // 2. Parse SMS with sender priority, exact-balance disambiguation, and ambiguity-safe account resolution
+                            val (parsed, resolution) = com.example.util.SmsAccountMatcher.parseSmsWithSenderPriorityAndResolution(
                                 body = body,
                                 smsSender = sender,
                                 allAccounts = allAccounts,
                                 allSenders = allSenders,
-                                patterns = patterns
+                                patterns = patterns,
+                                balanceProvider = { candidateIds ->
+                                    val candidateTs = com.example.util.PatternMatcher.resolveReliableSmsTimestamp(
+                                        parsedDate = null,
+                                        smsText = body,
+                                        receivedAt = date
+                                    )
+                                    candidateIds.mapNotNull { candidateId ->
+                                        accountRepository.calculateAppBalanceAtDate(candidateId, candidateTs)
+                                            ?.let { candidateId to it }
+                                    }.toMap()
+                                }
                             )
+                            val matchedAcc = resolution.resolvedAccount
 
                             // Strict check: only include SMS where amount, date, and transactionType are all non-null and amount > 0
                             val amt = parsed.amount
@@ -219,12 +233,12 @@ class ScanSmsViewModel(
                                 val accountIdent = parsed.accountIdentifier?.trim() ?: ""
                                 val bankName = parsed.bankName?.trim() ?: ""
 
-                                val effectiveAccountIdent = if (accountIdent.isNotBlank()) accountIdent else (senderAccount?.cardNumber?.takeLast(4) ?: "")
-                                val effectiveBankName = if (bankName.isNotBlank()) bankName else (senderAccount?.name ?: "")
+                                val effectiveAccountIdent = if (accountIdent.isNotBlank()) accountIdent else (matchedAcc?.cardNumber?.takeLast(4) ?: "")
+                                val effectiveBankName = if (bankName.isNotBlank()) bankName else (matchedAcc?.name ?: "")
                                 val extractedBalance = parsed.balance ?: com.example.util.PatternMatcher.extractBalanceFromText(body)
                                 val effectiveParsed = parsed.copy(
-                                    bankName = if (parsed.bankName.isNullOrBlank()) senderAccount?.name else parsed.bankName,
-                                    accountIdentifier = if (parsed.accountIdentifier.isNullOrBlank()) (senderAccount?.cardNumber?.takeLast(4) ?: "") else parsed.accountIdentifier,
+                                    bankName = if (parsed.bankName.isNullOrBlank()) matchedAcc?.name else parsed.bankName,
+                                    accountIdentifier = if (parsed.accountIdentifier.isNullOrBlank()) (matchedAcc?.cardNumber?.takeLast(4) ?: "") else parsed.accountIdentifier,
                                     date = smsDate,
                                     balance = extractedBalance
                                 )
@@ -242,16 +256,12 @@ class ScanSmsViewModel(
                                 // Avoid duplicate within current scan list or user-ignored SMS
                                 if (hash in ignoredHashes || !seenHashes.add(hash)) continue
 
-                                val matchedAcc = com.example.util.BackgroundSmsScanner.resolveAccountForSms(
-                                    senderAccount = senderAccount,
-                                    accountIdent = effectiveAccountIdent,
-                                    bankName = effectiveBankName,
-                                    allAccounts = allAccounts
-                                )
-
-                                val legacyHashes = setOf(
-                                    com.example.util.SmsHashUtil.calculateLegacyV1Hash(sender, amt, smsDate, body),
-                                    com.example.util.SmsHashUtil.calculateLegacySimpleHash(amt, smsDate, effectiveAccountIdent)
+                                val legacyHashes = com.example.util.SmsHashUtil.buildLegacyHashes(
+                                    sender = sender,
+                                    amount = amt,
+                                    date = smsDate,
+                                    text = body,
+                                    accountIdentifier = effectiveAccountIdent
                                 )
 
                                 val isRegistered = com.example.util.SmsDeduplicator.isSmsRegistered(
@@ -282,7 +292,9 @@ class ScanSmsViewModel(
                                         sender = sender,
                                         balanceDiff = null,
                                         matchedAccountId = matchedAcc?.id,
-                                        receivedAt = date
+                                        receivedAt = date,
+                                        ambiguousAccountIds = if (resolution.isAmbiguous) resolution.candidateAccounts.map { it.id } else emptyList(),
+                                        isAccountAmbiguous = resolution.isAmbiguous
                                     )
                                 )
                             }
@@ -345,12 +357,30 @@ class ScanSmsViewModel(
             val updatedTransfers = state.detectedTransfers.map { tr ->
                 val wTokens = com.example.util.SmsHashUtil.extractHashTokens(tr.withdrawalItem.smsHash)
                 val dTokens = com.example.util.SmsHashUtil.extractHashTokens(tr.depositItem.smsHash)
-                if (tr.id == smsHash ||
-                    wTokens.any { it in targetTokens } ||
-                    dTokens.any { it in targetTokens }
-                ) {
-                    tr.copy(isRegistered = true)
-                } else tr
+                val matchesW = wTokens.any { it in targetTokens }
+                val matchesD = dTokens.any { it in targetTokens }
+                val updatedW = if (matchesW) tr.withdrawalItem.copy(isRegistered = true) else tr.withdrawalItem
+                val updatedD = if (matchesD) tr.depositItem.copy(isRegistered = true) else tr.depositItem
+
+                when {
+                    tr.id == smsHash || (updatedW.isRegistered && updatedD.isRegistered) -> {
+                        tr.copy(
+                            withdrawalItem = updatedW.copy(isRegistered = true),
+                            depositItem = updatedD.copy(isRegistered = true),
+                            isRegistered = true,
+                            isPartiallyRegistered = false
+                        )
+                    }
+                    updatedW.isRegistered != updatedD.isRegistered -> {
+                        tr.copy(
+                            withdrawalItem = updatedW,
+                            depositItem = updatedD,
+                            isPartiallyRegistered = true,
+                            ambiguityReason = tr.ambiguityReason ?: "یکی از دو پیامک این انتقال قبلاً ثبت شده است"
+                        )
+                    }
+                    else -> tr
+                }
             }
             state.copy(
                 scannedList = sortScannedItems(updated),
@@ -424,9 +454,12 @@ class ScanSmsViewModel(
                             val txType = item.parsedSms.transactionType ?: com.example.data.local.entity.TransactionType.EXPENSE
                             val accountIdent = item.parsedSms.accountIdentifier?.trim() ?: ""
                             val bankName = item.parsedSms.bankName?.trim() ?: ""
-                            val legacyHashes = setOf(
-                                com.example.util.SmsHashUtil.calculateLegacyV1Hash(item.sender, amt, smsDate, item.rawText),
-                                com.example.util.SmsHashUtil.calculateLegacySimpleHash(amt, smsDate, accountIdent)
+                            val legacyHashes = com.example.util.SmsHashUtil.buildLegacyHashes(
+                                sender = item.sender,
+                                amount = amt,
+                                date = smsDate,
+                                text = item.rawText,
+                                accountIdentifier = accountIdent
                             )
 
                             val isRegistered = com.example.util.SmsDeduplicator.isSmsRegistered(
@@ -525,7 +558,7 @@ class ScanSmsViewModel(
                 )
             }
 
-            val appBalance = repo.calculateCurrentAppBalance(accountId) ?: continue
+            val appBalance = repo.calculateAppBalanceAtDate(accountId, reliableSmsDate) ?: continue
             val diff = bankBalance - appBalance
             if (diff != 0L) {
                 val accountName = accountMap[accountId]?.name ?: "حساب بانکی"
@@ -546,14 +579,10 @@ class ScanSmsViewModel(
     }
 
     private fun isOtpSms(text: String): Boolean {
-        return OTP_KEYWORDS.any { text.contains(it, ignoreCase = true) }
+        return SmsParser.isNonTransactionOrOtpSms(text)
     }
 
     companion object {
-        private val OTP_KEYWORDS = listOf(
-            "رمز پویا", "رمز یکبار", "کد تایید", "کد فعالسازی", "کد فعال‌سازی", "رمز اینترنتی",
-            "رمز دوم", "کد ورود", "کد احراز", "کد صحت", "کد ثبت نام", "کد تائید"
-        )
 
         fun sortScannedItems(items: List<ScannedSmsItem>): List<ScannedSmsItem> {
             return items.sortedWith(

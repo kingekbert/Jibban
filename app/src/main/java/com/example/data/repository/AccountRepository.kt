@@ -21,6 +21,10 @@ class AccountRepository(private val accountDao: AccountDao) {
 
     fun getAccountWithBalance(id: Long): Flow<AccountWithBalance?> = accountDao.getAccountWithBalance(id)
 
+    suspend fun calculateAppBalanceAtDate(accountId: Long, date: Long): Long? = withContext(Dispatchers.IO) {
+        accountDao.calculateAppBalanceAtDate(accountId, date)
+    }
+
     suspend fun insertAccount(account: AccountEntity): Long = withContext(Dispatchers.IO) {
         accountDao.insert(account)
     }

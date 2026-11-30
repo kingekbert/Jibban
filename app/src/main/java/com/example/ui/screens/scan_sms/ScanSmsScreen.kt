@@ -749,7 +749,11 @@ fun ScanSmsScreen(
                                 onReconcileClick = { accId -> onNavigateToReconciliation(accId) },
                                 onAddClick = {
                                     try {
-                                        if (matchingTransfer != null && !matchingTransfer.isRegistered) {
+                                        if (matchingTransfer != null &&
+                                            !matchingTransfer.isRegistered &&
+                                            !matchingTransfer.isPartiallyRegistered &&
+                                            !matchingTransfer.isAmbiguous
+                                        ) {
                                             ScanSmsDataHolder.detectedTransfer = matchingTransfer
                                             ScanSmsDataHolder.openAsTransfer = true
                                         } else {
@@ -926,6 +930,20 @@ fun DetectedTransferCard(
                             )
                         }
                     }
+                } else if (transfer.isPartiallyRegistered || transfer.isAmbiguous) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(expenseTint.copy(alpha = 0.14f))
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "نیاز به بررسی",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = expenseTint,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 } else {
                     Box(
                         modifier = Modifier
@@ -1062,6 +1080,20 @@ fun DetectedTransferCard(
                         )
                     }
                 }
+            }
+
+            if (!isRegistered && (transfer.isPartiallyRegistered || transfer.isAmbiguous)) {
+                val warningText = transfer.ambiguityReason
+                    ?: if (transfer.isPartiallyRegistered) {
+                        "یکی از دو پیامک این انتقال قبلاً ثبت شده است"
+                    } else {
+                        "چند گزینه مشابه برای این انتقال وجود دارد؛ لطفاً پیش از ثبت بررسی کنید"
+                    }
+                Text(
+                    text = warningText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = expenseTint
+                )
             }
 
             // Action Button
@@ -1275,6 +1307,14 @@ fun ScannedSmsCard(
                             color = subtextColor
                         )
                     }
+                }
+
+                if (!item.isRegistered && item.isAccountAmbiguous) {
+                    Text(
+                        text = "چند حساب مرتبط یافت شد — هنگام ثبت، حساب را انتخاب کنید",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
                 }
             }
 
