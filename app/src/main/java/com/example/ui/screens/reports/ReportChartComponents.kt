@@ -68,6 +68,7 @@ import com.example.ui.theme.expenseColor
 import com.example.ui.theme.incomeColor
 import com.example.util.AmountFormatter
 import com.example.util.toPersianDigits
+import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.hypot
 
@@ -348,7 +349,7 @@ fun DonutChart(
                         minFontSize = 9.5.sp
                     )
                     Text(
-                        text = "%.1f٪ از کل".format(active.percentage).toPersianDigits(),
+                        text = String.format(Locale.US, "%.1f٪ از کل", active.percentage).toPersianDigits(),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -422,7 +423,7 @@ fun ChartLegend(
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = "%.1f٪".format(summary.percentage).toPersianDigits(),
+                            text = String.format(Locale.US, "%.1f٪", summary.percentage).toPersianDigits(),
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -682,7 +683,7 @@ fun CategorySummaryItem(
     modifier: Modifier = Modifier
 ) {
     val categoryColor = Color(summary.category.color)
-    val percentageText = "%.1f".format(summary.percentage).toPersianDigits() + "٪"
+    val percentageText = String.format(Locale.US, "%.1f", summary.percentage).toPersianDigits() + "٪"
     val countText = "${summary.transactionCount}".toPersianDigits() + " تراکنش"
 
     AppSurfaceCard(

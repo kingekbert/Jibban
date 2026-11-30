@@ -2,6 +2,7 @@ package com.example.widget
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -73,6 +74,10 @@ class WidgetCategoryPickerActivity : ComponentActivity() {
 
         val app = application as FinTrackApp
         val appModule = app.appModule
+
+        if (appModule.appLockRepository.shouldApplySecureFlag()) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
 
         // Enforce App Lock: never expose pending SMS details or register while locked
         if (appModule.appLockRepository.isEffectivelyLocked()) {

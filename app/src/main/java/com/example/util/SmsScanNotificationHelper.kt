@@ -38,19 +38,11 @@ object SmsScanNotificationHelper {
         }
     }
 
-    fun showNewTransactionsNotification(context: Context, newItems: List<ScannedSmsItem>) {
-        if (newItems.isEmpty()) return
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) return
-        }
-
-        ensureChannel(context)
-
+    internal fun buildNewTransactionsNotification(
+        context: Context,
+        newItems: List<ScannedSmsItem>,
+        redactContent: Boolean = ReminderNotificationHelper.shouldRedactSensitiveContent(context)
+    ): android.app.Notification {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra("navigate_to", "scan_sms")
@@ -76,26 +68,60 @@ object SmsScanNotificationHelper {
             "${count.toPersianDigits()} تراکنش پیامکی جدید شناسایی شد"
         }
 
-        val latest = newItems.first()
-        val typeLabel = if (latest.parsedSms.transactionType == TransactionType.INCOME) "واریز" else "برداشت"
-        val amtText = AmountFormatter.formatRial(latest.parsedSms.amount ?: 0L)
-        val bankName = latest.parsedSms.bankName?.takeIf { it.isNotBlank() } ?: "بانک"
-
-        val contentText = if (count == 1) {
-            "$typeLabel $amtText ($bankName) — برای ثبت لمس کنید"
+        val redactedText = if (count == 1) {
+            "یک تراکنش بانکی جدید برای بررسی و ثبت آماده است"
         } else {
-            "آخرین مورد: $typeLabel $amtText ($bankName). برای بررسی و ثبت لمس کنید."
+            "${count.toPersianDigits()} تراکنش بانکی جدید برای بررسی و ثبت آماده است"
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val contentText = if (redactContent) {
+            redactedText
+        } else {
+            val latest = newItems.first()
+            val typeLabel = if (latest.parsedSms.transactionType == TransactionType.INCOME) "واریز" else "برداشت"
+            val amtText = AmountFormatter.formatRial(latest.parsedSms.amount ?: 0L)
+            val bankName = latest.parsedSms.bankName?.takeIf { it.isNotBlank() } ?: "بانک"
+            if (count == 1) {
+                "$typeLabel $amtText ($bankName) — برای ثبت لمس کنید"
+            } else {
+                "آخرین مورد: $typeLabel $amtText ($bankName). برای بررسی و ثبت لمس کنید."
+            }
+        }
+
+        val publicVersion = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_wallet)
+            .setContentTitle("جیب‌بان")
+            .setContentText(redactedText)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .build()
+
+        return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_wallet)
             .setContentTitle(title)
             .setContentText(contentText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(contentText))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()
+    }
+
+    fun showNewTransactionsNotification(context: Context, newItems: List<ScannedSmsItem>) {
+        if (newItems.isEmpty()) return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+
+        ensureChannel(context)
+        val notification = buildNewTransactionsNotification(context, newItems)
 
         runCatching {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)

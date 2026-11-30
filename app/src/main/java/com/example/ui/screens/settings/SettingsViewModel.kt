@@ -242,7 +242,7 @@ class SettingsViewModel(
     }
 
     fun onBytesSelectedForRestore(bytes: ByteArray) {
-        if (bytes.size > 25_000_000) {
+        if (bytes.size > MAX_BACKUP_BYTES) {
             _uiState.update {
                 it.copy(
                     userMessage = "حجم فایل انتخاب‌شده بیش از حد مجاز است.",
@@ -275,7 +275,7 @@ class SettingsViewModel(
     }
 
     fun onTextSelectedForRestore(rawText: String) {
-        if (rawText.length > 25_000_000) {
+        if (rawText.length > MAX_BACKUP_BYTES) {
             _uiState.update {
                 it.copy(
                     userMessage = "حجم متن وارد‌شده بیش از حد مجاز است.",
@@ -371,6 +371,9 @@ class SettingsViewModel(
                         }
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _uiState.update { it.copy(isLoading = false) }
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -433,6 +436,9 @@ class SettingsViewModel(
                         }
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _uiState.update { it.copy(isLoading = false) }
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -479,5 +485,9 @@ class SettingsViewModel(
                 onDataRestored = onDataRestored
             ) as T
         }
+    }
+
+    companion object {
+        const val MAX_BACKUP_BYTES = 25_000_000
     }
 }

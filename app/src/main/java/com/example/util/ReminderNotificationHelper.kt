@@ -63,10 +63,20 @@ object ReminderNotificationHelper {
         return PendingIntent.getActivity(context, requestCode, intent, flags)
     }
 
-    fun showChequeReminders(context: Context, dueCheques: List<ChequeEntity>): Boolean {
-        if (dueCheques.isEmpty() || !hasNotificationPermission(context)) return false
-        ensureChannel(context)
+    internal fun shouldRedactSensitiveContent(context: Context): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(
+            Constants.PREFS_NAME,
+            Context.MODE_PRIVATE
+        )
+        return prefs.getBoolean(Constants.KEY_BIOMETRIC_ENABLED, false) ||
+            prefs.getBoolean(Constants.KEY_BALANCE_HIDDEN, true)
+    }
 
+    internal fun buildChequeNotification(
+        context: Context,
+        dueCheques: List<ChequeEntity>,
+        redactContent: Boolean = shouldRedactSensitiveContent(context)
+    ): android.app.Notification {
         val count = dueCheques.size
         val first = dueCheques.first()
         val typeText = if (first.type == ChequeType.PAYABLE) "پرداختی" else "دریافتی"
@@ -74,36 +84,60 @@ object ReminderNotificationHelper {
         val amountStr = AmountFormatter.formatRial(first.amount)
 
         val title = if (count == 1) {
-            "یادآور سررسید چک $typeText"
+            if (redactContent) "یادآور سررسید چک صیادی" else "یادآور سررسید چک $typeText"
         } else {
             "یادآور سررسید ${count.toPersianDigits()} چک صیادی"
         }
 
-        val contentText = if (count == 1) {
+        val redactedText = if (count == 1) {
+            "سررسید یک چک صیادی نزدیک است — برای مشاهده جزئیات وارد برنامه شوید"
+        } else {
+            "سررسید ${count.toPersianDigits()} چک صیادی نزدیک است — برای مشاهده جزئیات وارد برنامه شوید"
+        }
+
+        val contentText = if (redactContent) {
+            redactedText
+        } else if (count == 1) {
             val party = first.partyName.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
             "چک $typeText$party به مبلغ $amountStr — سررسید: $dueStr"
         } else {
-            val totalStr = AmountFormatter.formatRial(dueCheques.sumOf { it.amount })
+            val totalStr = AmountFormatter.formatRial(SafeMath.run { dueCheques.safeSumOf { it.amount } })
             "نزدیک‌ترین مورد: چک $typeText به مبلغ $amountStr ($dueStr) — مجموع: $totalStr"
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val publicVersion = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_wallet)
+            .setContentTitle("یادآور مالی جیب‌بان")
+            .setContentText(redactedText)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .build()
+
+        return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_wallet)
             .setContentTitle(title)
             .setContentText(contentText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(contentText))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(buildRoutePendingIntent(context, "cheques", CHEQUE_NOTIFICATION_ID))
             .build()
+    }
 
+    fun showChequeReminders(context: Context, dueCheques: List<ChequeEntity>): Boolean {
+        if (dueCheques.isEmpty() || !hasNotificationPermission(context)) return false
+        ensureChannel(context)
+        val notification = buildChequeNotification(context, dueCheques)
         return notifySafely(context, CHEQUE_NOTIFICATION_ID, notification)
     }
 
-    fun showRecurringReminders(context: Context, dueItems: List<RecurringWithDetails>): Boolean {
-        if (dueItems.isEmpty() || !hasNotificationPermission(context)) return false
-        ensureChannel(context)
-
+    internal fun buildRecurringNotification(
+        context: Context,
+        dueItems: List<RecurringWithDetails>,
+        redactContent: Boolean = shouldRedactSensitiveContent(context)
+    ): android.app.Notification {
         val count = dueItems.size
         val first = dueItems.first().recurring
         val dueStr = DateFormatter.formatDate(first.nextDueDate)
@@ -115,23 +149,46 @@ object ReminderNotificationHelper {
             "یادآور ${count.toPersianDigits()} قسط و تراکنش دوره‌ای"
         }
 
-        val contentText = if (count == 1) {
+        val redactedText = if (count == 1) {
+            "یک مورد سررسید نزدیک دارید — برای مشاهده جزئیات وارد برنامه شوید"
+        } else {
+            "${count.toPersianDigits()} مورد سررسید نزدیک دارید — برای مشاهده جزئیات وارد برنامه شوید"
+        }
+
+        val contentText = if (redactContent) {
+            redactedText
+        } else if (count == 1) {
             "«${first.title}» به مبلغ $amountStr — سررسید: $dueStr"
         } else {
-            val totalStr = AmountFormatter.formatRial(dueItems.sumOf { it.recurring.amount })
+            val totalStr = AmountFormatter.formatRial(SafeMath.run { dueItems.safeSumOf { it.recurring.amount } })
             "نزدیک‌ترین مورد: «${first.title}» ($dueStr) — مجموع: $totalStr"
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val publicVersion = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_wallet)
+            .setContentTitle("یادآور مالی جیب‌بان")
+            .setContentText(redactedText)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .build()
+
+        return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_wallet)
             .setContentTitle(title)
             .setContentText(contentText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(contentText))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(buildRoutePendingIntent(context, "recurring", RECURRING_NOTIFICATION_ID))
             .build()
+    }
 
+    fun showRecurringReminders(context: Context, dueItems: List<RecurringWithDetails>): Boolean {
+        if (dueItems.isEmpty() || !hasNotificationPermission(context)) return false
+        ensureChannel(context)
+        val notification = buildRecurringNotification(context, dueItems)
         return notifySafely(context, RECURRING_NOTIFICATION_ID, notification)
     }
 

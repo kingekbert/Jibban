@@ -103,9 +103,9 @@ fun SettingsScreen(
             coroutineScope.launch(Dispatchers.IO) {
                 try {
                     val bytes = viewModel.generateEncryptedBackup()
-                    context.contentResolver.openOutputStream(destinationUri)?.use { outputStream ->
-                        outputStream.write(bytes)
-                    }
+                    val outputStream = context.contentResolver.openOutputStream(destinationUri)
+                        ?: throw java.io.IOException("امکان باز کردن مسیر ذخیره‌سازی وجود ندارد")
+                    outputStream.use { it.write(bytes) }
                     withContext(Dispatchers.Main) {
                         snackbarHostState.showSnackbar("فایل پشتیبان امن (.ftb) ذخیره شد")
                     }
@@ -126,9 +126,9 @@ fun SettingsScreen(
             coroutineScope.launch(Dispatchers.IO) {
                 try {
                     val jsonContent = viewModel.generatePlainBackupJson()
-                    context.contentResolver.openOutputStream(destinationUri)?.use { outputStream ->
-                        outputStream.write(jsonContent.toByteArray(Charsets.UTF_8))
-                    }
+                    val outputStream = context.contentResolver.openOutputStream(destinationUri)
+                        ?: throw java.io.IOException("امکان باز کردن مسیر ذخیره‌سازی وجود ندارد")
+                    outputStream.use { it.write(jsonContent.toByteArray(Charsets.UTF_8)) }
                     withContext(Dispatchers.Main) {
                         snackbarHostState.showSnackbar("فایل پشتیبان JSON در حافظه ذخیره شد")
                     }
@@ -146,7 +146,7 @@ fun SettingsScreen(
             coroutineScope.launch(Dispatchers.IO) {
                 try {
                     val bytes = context.contentResolver.openInputStream(sourceUri)?.use { inputStream ->
-                        inputStream.readBytes()
+                        readBytesBounded(inputStream, SettingsViewModel.MAX_BACKUP_BYTES + 1)
                     }
                     withContext(Dispatchers.Main) {
                         if (bytes != null && bytes.isNotEmpty()) {
@@ -493,7 +493,16 @@ fun SettingsScreen(
                     try {
                         val json = viewModel.generatePlainBackupJson()
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                        val clip = android.content.ClipData.newPlainText("JeebBan Portable Backup", json)
+                        val clip = android.content.ClipData.newPlainText("JeebBan Portable Backup", json).apply {
+                            val sensitiveKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                android.content.ClipDescription.EXTRA_IS_SENSITIVE
+                            } else {
+                                "android.content.extra.IS_SENSITIVE"
+                            }
+                            description.extras = android.os.PersistableBundle().apply {
+                                putBoolean(sensitiveKey, true)
+                            }
+                        }
                         clipboard?.setPrimaryClip(clip)
                         snackbarHostState.showSnackbar("متن پشتیبان با موفقیت در کلیپ‌بورد کپی شد")
                     } catch (e: Exception) {
@@ -542,4 +551,18 @@ private tailrec fun Context.findFragmentActivity(): FragmentActivity? = when (th
     is FragmentActivity -> this
     is ContextWrapper -> baseContext.findFragmentActivity()
     else -> null
+}
+
+private fun readBytesBounded(inputStream: java.io.InputStream, maxBytes: Int): ByteArray {
+    val buffer = ByteArray(8 * 1024)
+    val output = java.io.ByteArrayOutputStream()
+    var totalRead = 0
+    while (totalRead < maxBytes) {
+        val toRead = minOf(buffer.size, maxBytes - totalRead)
+        val read = inputStream.read(buffer, 0, toRead)
+        if (read <= 0) break
+        output.write(buffer, 0, read)
+        totalRead += read
+    }
+    return output.toByteArray()
 }

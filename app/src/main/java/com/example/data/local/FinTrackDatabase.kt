@@ -138,7 +138,31 @@ abstract class FinTrackDatabase : RoomDatabase() {
 
         val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                // 1. Create savings_goal_entries table
+                // 1. Rename legacy savings_goals first so savings_goal_entries FK references
+                //    the new savings_goals table directly and DROP TABLE never violates PRAGMA foreign_keys = ON.
+                db.execSQL("ALTER TABLE `savings_goals` RENAME TO `savings_goals_old`")
+
+                // 2. Recreate savings_goals table without currentAmount column
+                db.execSQL("""
+                    CREATE TABLE `savings_goals` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `targetAmount` INTEGER NOT NULL,
+                        `targetDate` INTEGER,
+                        `color` INTEGER NOT NULL,
+                        `icon` TEXT NOT NULL,
+                        `isCompleted` INTEGER NOT NULL,
+                        `note` TEXT,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    INSERT INTO `savings_goals` (`id`, `title`, `targetAmount`, `targetDate`, `color`, `icon`, `isCompleted`, `note`, `createdAt`)
+                    SELECT `id`, `title`, `targetAmount`, `targetDate`, `color`, `icon`, `isCompleted`, `note`, `createdAt`
+                    FROM `savings_goals_old`
+                """.trimIndent())
+
+                // 3. Create savings_goal_entries table referencing the new savings_goals table
                 db.execSQL("""
                     CREATE TABLE IF NOT EXISTS `savings_goal_entries` (
                         `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
@@ -154,36 +178,17 @@ abstract class FinTrackDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_savings_goal_entries_goalId` ON `savings_goal_entries` (`goalId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_savings_goal_entries_transactionId` ON `savings_goal_entries` (`transactionId`)")
 
-                // 2. Migrate existing currentAmount into initial deposit entries
+                // 4. Migrate existing positive currentAmount into initial deposit entries
                 db.execSQL("""
                     INSERT INTO `savings_goal_entries` (`goalId`, `transactionId`, `amount`, `type`, `date`)
                     SELECT `id`, NULL, `currentAmount`, 'DEPOSIT', `createdAt`
-                    FROM `savings_goals` WHERE `currentAmount` > 0
+                    FROM `savings_goals_old` WHERE `currentAmount` > 0
                 """.trimIndent())
 
-                // 3. Recreate savings_goals table without currentAmount column
-                db.execSQL("""
-                    CREATE TABLE `savings_goals_new` (
-                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
-                        `title` TEXT NOT NULL,
-                        `targetAmount` INTEGER NOT NULL,
-                        `targetDate` INTEGER,
-                        `color` INTEGER NOT NULL,
-                        `icon` TEXT NOT NULL,
-                        `isCompleted` INTEGER NOT NULL,
-                        `note` TEXT,
-                        `createdAt` INTEGER NOT NULL
-                    )
-                """.trimIndent())
-                db.execSQL("""
-                    INSERT INTO `savings_goals_new` (`id`, `title`, `targetAmount`, `targetDate`, `color`, `icon`, `isCompleted`, `note`, `createdAt`)
-                    SELECT `id`, `title`, `targetAmount`, `targetDate`, `color`, `icon`, `isCompleted`, `note`, `createdAt`
-                    FROM `savings_goals`
-                """.trimIndent())
-                db.execSQL("DROP TABLE `savings_goals`")
-                db.execSQL("ALTER TABLE `savings_goals_new` RENAME TO `savings_goals`")
+                // 5. Drop unreferenced legacy table
+                db.execSQL("DROP TABLE `savings_goals_old`")
 
-                // 4. Add recurringId and executedForDate to transactions table
+                // 6. Add recurringId and executedForDate to transactions table
                 db.execSQL("ALTER TABLE `transactions` ADD COLUMN `recurringId` INTEGER DEFAULT NULL")
                 db.execSQL("ALTER TABLE `transactions` ADD COLUMN `executedForDate` INTEGER DEFAULT NULL")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_recurringId` ON `transactions` (`recurringId`)")

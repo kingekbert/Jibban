@@ -15,7 +15,13 @@ import com.example.data.local.entity.RecurringTransactionEntity
 import com.example.data.local.entity.SavingsGoalEntity
 import com.example.data.local.entity.SavingsGoalEntryEntity
 import com.example.data.local.entity.SmsPatternEntity
+import com.example.data.local.entity.ChequeStatus
+import com.example.data.local.entity.ChequeType
+import com.example.data.local.entity.SavingsEntryType
 import com.example.data.local.entity.TransactionEntity
+import com.example.data.local.entity.TransactionType
+import com.example.domain.validation.FinancialWriteLock
+import com.example.util.SafeMath
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonElement
@@ -259,8 +265,10 @@ class BackupManager internal constructor(
     }
 
     suspend fun createBackupJson(): String = withContext(Dispatchers.IO) {
-        val snapshot = storage.readSnapshot()
-        gson.toJson(snapshot)
+        FinancialWriteLock.withWriteLock {
+            val snapshot = storage.readSnapshot()
+            gson.toJson(snapshot)
+        }
     }
 
     suspend fun restoreBackupDetailed(jsonString: String): BackupRestoreResult = withContext(Dispatchers.IO) {
@@ -271,7 +279,9 @@ class BackupManager internal constructor(
 
         val backupData = (validation as BackupValidationResult.Valid).backupData
         try {
-            storage.replaceAllDataAtomically(backupData)
+            FinancialWriteLock.withWriteLock {
+                storage.replaceAllDataAtomically(backupData)
+            }
             BackupRestoreResult.Success
         } catch (e: CancellationException) {
             throw e
@@ -412,27 +422,33 @@ class BackupManager internal constructor(
             if (isNullRef(cat) || isNullOrBlankRef(cat.name) || isNullRef(cat.type) || isNullRef(cat.icon)) {
                 return "اطلاعات یکی از دسته‌بندی‌ها در فایل پشتیبان ناقص یا نامعتبر است."
             }
-            if (cat.id < 0L) {
-                return "شناسه یکی از دسته‌بندی‌ها در فایل پشتیبان نامعتبر است."
+            if (cat.id < 0L || cat.monthlyBudget < 0L) {
+                return "شناسه یا بودجه ماهانه یکی از دسته‌بندی‌ها در فایل پشتیبان نامعتبر است."
             }
             if (cat.id > 0L && !categoryIds.add(cat.id)) {
                 return "شناسه تکراری در فهرست دسته‌بندی‌های فایل پشتیبان یافت شد."
             }
         }
 
-        // Transactions + FK checks to accounts & categories + unique non-blank smsHash
-        val transactionIds = mutableSetOf<Long>()
+        // Transactions + FK checks to accounts & categories + unique smsHash & (recurringId, executedForDate)
+        val transactionsById = mutableMapOf<Long, TransactionEntity>()
         val seenSmsHashes = mutableSetOf<String>()
+        val seenRecurringExecutions = mutableSetOf<Pair<Long, Long>>()
         for (tx in backupData.transactions) {
-            if (isNullRef(tx) || isNullRef(tx.type) || tx.amount < 0L || tx.date <= 0L || tx.id < 0L) {
+            if (isNullRef(tx) || isNullRef(tx.type) || tx.amount <= 0L || tx.date <= 0L || tx.id < 0L) {
                 return "اطلاعات یکی از تراکنش‌ها در فایل پشتیبان نامعتبر است."
             }
-            if (tx.id > 0L && !transactionIds.add(tx.id)) {
+            if (tx.id > 0L && transactionsById.put(tx.id, tx) != null) {
                 return "شناسه تکراری در فهرست تراکنش‌های فایل پشتیبان یافت شد."
             }
             val cleanHash = tx.smsHash?.trim()?.ifBlank { null }
             if (cleanHash != null && !seenSmsHashes.add(cleanHash)) {
                 return "شناسه پیامک تکراری در فهرست تراکنش‌های فایل پشتیبان یافت شد."
+            }
+            val recId = tx.recurringId
+            val execDate = tx.executedForDate
+            if (recId != null && execDate != null && !seenRecurringExecutions.add(recId to execDate)) {
+                return "رکورد تکراری اجرای تراکنش دوره‌ای در فایل پشتیبان یافت شد."
             }
             if (tx.accountId != null && tx.accountId !in accountIds) {
                 return "ارجاع نامعتبر به حساب در یکی از تراکنش‌ها یافت شد."
@@ -443,20 +459,46 @@ class BackupManager internal constructor(
             if (tx.categoryId != null && tx.categoryId !in categoryIds) {
                 return "ارجاع نامعتبر به دسته‌بندی در یکی از تراکنش‌ها یافت شد."
             }
+            if (tx.type == TransactionType.TRANSFER) {
+                if (tx.accountId == null || tx.toAccountId == null || tx.toAccountId == tx.accountId) {
+                    return "اطلاعات حساب مبدأ یا مقصد در یکی از تراکنش‌های انتقال نامعتبر است."
+                }
+                if (tx.categoryId != null) {
+                    return "تراکنش انتقال نباید دارای دسته‌بندی باشد."
+                }
+            } else {
+                if (tx.toAccountId != null) {
+                    return "تراکنش عادی نباید دارای حساب مقصد باشد."
+                }
+            }
         }
+        val transactionIds = transactionsById.keys
         for (tx in backupData.transactions) {
             val linkedId = tx.linkedTransferId
-            if (linkedId != null && (linkedId !in transactionIds || linkedId == tx.id)) {
-                return "ارجاع نامعتبر به تراکنش انتقال والد در یکی از کارمزدها یافت شد."
+            if (linkedId != null) {
+                val parentTx = transactionsById[linkedId]
+                if (parentTx == null || linkedId == tx.id) {
+                    return "ارجاع نامعتبر به تراکنش انتقال والد در یکی از کارمزدها یافت شد."
+                }
+                if (parentTx.type != TransactionType.TRANSFER || tx.type != TransactionType.EXPENSE) {
+                    return "نوع تراکنش کارمزد یا تراکنش انتقال والد در فایل پشتیبان ناسازگار است."
+                }
+                if (parentTx.accountId != null && tx.accountId != parentTx.accountId) {
+                    return "حساب تراکنش کارمزد با حساب مبدأ انتقال والد در فایل پشتیبان مطابقت ندارد."
+                }
             }
         }
 
-        // Account SMS Senders + FK check to accounts + uniqueness of (accountId, address)
+        // Account SMS Senders + FK check to accounts + uniqueness of id and (accountId, address)
         backupData.account_sms_senders?.let { senders ->
+            val seenSenderIds = mutableSetOf<Long>()
             val seenPairs = mutableSetOf<Pair<Long, String>>()
             for (sender in senders) {
                 if (isNullRef(sender) || isNullOrBlankRef(sender.address) || sender.id < 0L) {
                     return "اطلاعات فرستنده پیامک حساب در فایل پشتیبان نامعتبر است."
+                }
+                if (sender.id > 0L && !seenSenderIds.add(sender.id)) {
+                    return "شناسه تکراری در جدول فرستنده‌های پیامک حساب یافت شد."
                 }
                 if (sender.accountId !in accountIds) {
                     return "ارجاع نامعتبر به حساب در جدول فرستنده‌های پیامک یافت شد."
@@ -468,12 +510,16 @@ class BackupManager internal constructor(
             }
         }
 
-        // Account Balance Snapshots + FK check to accounts + uniqueness of (accountId, smsHash)
+        // Account Balance Snapshots + FK check to accounts + uniqueness of id and (accountId, smsHash)
         backupData.account_balance_snapshots?.let { snapshots ->
+            val seenSnapshotIds = mutableSetOf<Long>()
             val seenSnapshotPairs = mutableSetOf<Pair<Long, String>>()
             for (snap in snapshots) {
                 if (isNullRef(snap) || isNullOrBlankRef(snap.smsHash) || snap.smsDate <= 0L || snap.balance < 0L || snap.id < 0L) {
                     return "اطلاعات اسنپ‌شات مانده حساب در فایل پشتیبان نامعتبر است."
+                }
+                if (snap.id > 0L && !seenSnapshotIds.add(snap.id)) {
+                    return "شناسه تکراری در جدول اسنپ‌شات مانده حساب یافت شد."
                 }
                 if (snap.accountId !in accountIds) {
                     return "ارجاع نامعتبر به حساب در اسنپ‌شات مانده حساب یافت شد."
@@ -484,11 +530,15 @@ class BackupManager internal constructor(
             }
         }
 
-        // Account Balance Adjustments + FK check to accounts
+        // Account Balance Adjustments + FK check to accounts + unique id
         backupData.account_balance_adjustments?.let { adjustments ->
+            val seenAdjustmentIds = mutableSetOf<Long>()
             for (adj in adjustments) {
                 if (isNullRef(adj) || adj.date <= 0L || adj.amount == 0L || adj.id < 0L) {
                     return "اطلاعات تعدیل مانده حساب در فایل پشتیبان نامعتبر است."
+                }
+                if (adj.id > 0L && !seenAdjustmentIds.add(adj.id)) {
+                    return "شناسه تکراری در جدول تعدیل‌های مانده حساب یافت شد."
                 }
                 if (adj.accountId !in accountIds) {
                     return "ارجاع نامعتبر به حساب در تعدیل مانده حساب یافت شد."
@@ -496,13 +546,17 @@ class BackupManager internal constructor(
             }
         }
 
-        // Debts + FK & uniqueness checks to transactions
+        // Debts + FK, id uniqueness & settlement invariants
         backupData.debts?.let { debts ->
+            val seenDebtIds = mutableSetOf<Long>()
             val seenSourceTxIds = mutableSetOf<Long>()
             val seenSettlementTxIds = mutableSetOf<Long>()
             for (debt in debts) {
-                if (isNullRef(debt) || isNullOrBlankRef(debt.personName) || isNullRef(debt.type) || debt.amount < 0L || debt.id < 0L) {
+                if (isNullRef(debt) || isNullOrBlankRef(debt.personName) || isNullRef(debt.type) || debt.amount <= 0L || debt.id < 0L) {
                     return "اطلاعات یکی از رکوردهای بدهی/طلب در فایل پشتیبان نامعتبر است."
+                }
+                if (debt.id > 0L && !seenDebtIds.add(debt.id)) {
+                    return "شناسه تکراری در جدول بدهی‌ها/طلب‌های فایل پشتیبان یافت شد."
                 }
                 val srcTxId = debt.sourceTransactionId
                 if (srcTxId != null) {
@@ -515,6 +569,12 @@ class BackupManager internal constructor(
                 }
                 val settleTxId = debt.settlementTransactionId
                 if (settleTxId != null) {
+                    if (!debt.isSettled) {
+                        return "وضعیت تسویه و تراکنش تسویه در یکی از بدهی‌ها/طلب‌ها ناسازگار است."
+                    }
+                    if (srcTxId != null && srcTxId == settleTxId) {
+                        return "تراکنش مبدأ و تراکنش تسویه در یکی از بدهی‌ها/طلب‌ها نمی‌توانند یکسان باشند."
+                    }
                     if (settleTxId !in transactionIds) {
                         return "ارجاع نامعتبر به تراکنش تسویه در یکی از بدهی‌ها/طلب‌ها یافت شد."
                     }
@@ -527,15 +587,20 @@ class BackupManager internal constructor(
 
         // SMS Patterns
         backupData.sms_patterns?.let { patterns ->
+            val seenPatternIds = mutableSetOf<Long>()
             for (pattern in patterns) {
                 if (isNullRef(pattern) || isNullRef(pattern.accountIdentifier) || isNullRef(pattern.sampleSms) || isNullRef(pattern.extractedFields) || pattern.id < 0L) {
                     return "اطلاعات یکی از الگوهای پیامک در فایل پشتیبان نامعتبر است."
                 }
+                if (pattern.id > 0L && !seenPatternIds.add(pattern.id)) {
+                    return "شناسه تکراری در جدول الگوهای پیامک فایل پشتیبان یافت شد."
+                }
             }
         }
 
-        // Cheques + FK checks to accounts & clearedTransactionId + uniqueness
+        // Cheques + FK checks to accounts & clearedTransactionId + uniqueness + type consistency
         backupData.cheques?.let { cheques ->
+            val seenChequeIds = mutableSetOf<Long>()
             val seenClearedTxIds = mutableSetOf<Long>()
             for (cheque in cheques) {
                 if (isNullRef(cheque) || isNullRef(cheque.type) || isNullRef(cheque.status) ||
@@ -544,16 +609,25 @@ class BackupManager internal constructor(
                 ) {
                     return "اطلاعات یکی از چک‌ها در فایل پشتیبان نامعتبر است."
                 }
+                if (cheque.issueDate != null && cheque.issueDate <= 0L) {
+                    return "تاریخ صدور یکی از چک‌ها در فایل پشتیبان نامعتبر است."
+                }
+                if (cheque.id > 0L && !seenChequeIds.add(cheque.id)) {
+                    return "شناسه تکراری در جدول چک‌های فایل پشتیبان یافت شد."
+                }
                 if (cheque.accountId != null && cheque.accountId !in accountIds) {
                     return "ارجاع نامعتبر به حساب در یکی از چک‌ها یافت شد."
                 }
                 val clearedTxId = cheque.clearedTransactionId
                 if (clearedTxId != null) {
-                    if (cheque.status != com.example.data.local.entity.ChequeStatus.CLEARED) {
+                    if (cheque.status != ChequeStatus.CLEARED) {
                         return "وضعیت چک و تراکنش تسویه آن در فایل پشتیبان ناسازگار است."
                     }
-                    if (clearedTxId !in transactionIds) {
-                        return "ارجاع نامعتبر به تراکنش تسویه در یکی از چک‌ها یافت شد."
+                    val clearedTx = transactionsById[clearedTxId]
+                        ?: return "ارجاع نامعتبر به تراکنش تسویه در یکی از چک‌ها یافت شد."
+                    val expectedType = if (cheque.type == ChequeType.PAYABLE) TransactionType.EXPENSE else TransactionType.INCOME
+                    if (clearedTx.type != expectedType) {
+                        return "نوع تراکنش پاس شدن یکی از چک‌ها با نوع چک ناسازگار است."
                     }
                     if (!seenClearedTxIds.add(clearedTxId)) {
                         return "ارجاع تکراری به تراکنش تسویه در جدول چک‌ها یافت شد."
@@ -562,13 +636,17 @@ class BackupManager internal constructor(
             }
         }
 
-        // Recurring Transactions + FK checks to accounts & categories
+        // Recurring Transactions + FK checks to accounts & categories + unique id + domain invariants
         backupData.recurring_transactions?.let { recurringList ->
+            val seenRecurringIds = mutableSetOf<Long>()
             for (rec in recurringList) {
                 if (isNullRef(rec) || isNullOrBlankRef(rec.title) || isNullRef(rec.type) || isNullRef(rec.period) ||
-                    rec.amount <= 0L || rec.nextDueDate <= 0L || rec.paidInstallments < 0 || rec.id < 0L
+                    rec.amount <= 0L || rec.startDate <= 0L || rec.nextDueDate <= 0L || rec.paidInstallments < 0 || rec.id < 0L
                 ) {
                     return "اطلاعات یکی از تراکنش‌های دوره‌ای در فایل پشتیبان نامعتبر است."
+                }
+                if (rec.id > 0L && !seenRecurringIds.add(rec.id)) {
+                    return "شناسه تکراری در جدول تراکنش‌های دوره‌ای فایل پشتیبان یافت شد."
                 }
                 if (rec.accountId !in accountIds) {
                     return "ارجاع نامعتبر به حساب در یکی از تراکنش‌های دوره‌ای یافت شد."
@@ -576,16 +654,25 @@ class BackupManager internal constructor(
                 if (rec.toAccountId != null && rec.toAccountId !in accountIds) {
                     return "ارجاع نامعتبر به حساب مقصد در یکی از تراکنش‌های دوره‌ای یافت شد."
                 }
-                if (rec.type == com.example.data.local.entity.TransactionType.TRANSFER &&
-                    rec.toAccountId != null && rec.toAccountId == rec.accountId
-                ) {
-                    return "حساب مبدأ و مقصد در یکی از انتقال‌های دوره‌ای فایل پشتیبان یکسان است."
+                if (rec.type == TransactionType.TRANSFER) {
+                    if (rec.toAccountId == null || rec.toAccountId == rec.accountId) {
+                        return "حساب مبدأ یا مقصد در یکی از انتقال‌های دوره‌ای فایل پشتیبان نامعتبر است."
+                    }
+                    if (rec.categoryId != null) {
+                        return "انتقال دوره‌ای نباید دارای دسته‌بندی باشد."
+                    }
+                } else {
+                    if (rec.toAccountId != null) {
+                        return "تراکنش دوره‌ای عادی نباید دارای حساب مقصد باشد."
+                    }
                 }
                 if (rec.categoryId != null && rec.categoryId !in categoryIds) {
                     return "ارجاع نامعتبر به دسته‌بندی در یکی از تراکنش‌های دوره‌ای یافت شد."
                 }
-                if (rec.isInstallment && rec.totalInstallments != null && rec.totalInstallments <= 0) {
-                    return "تعداد کل اقساط در یکی از موارد دوره‌ای فایل پشتیبان نامعتبر است."
+                if (rec.isInstallment && rec.totalInstallments != null) {
+                    if (rec.totalInstallments <= 0 || rec.paidInstallments > rec.totalInstallments) {
+                        return "تعداد کل اقساط یا اقساط پرداخت‌شده در یکی از موارد دوره‌ای فایل پشتیبان نامعتبر است."
+                    }
                 }
                 if (rec.anchorDay != null && rec.anchorDay !in 1..31) {
                     return "روز مبنای تکرار در یکی از موارد دوره‌ای فایل پشتیبان نامعتبر است."
@@ -607,55 +694,87 @@ class BackupManager internal constructor(
             }
         }
         backupData.savings_goal_entries?.let { entries ->
+            val seenEntryIds = mutableSetOf<Long>()
+            val seenEntryTxIds = mutableSetOf<Long>()
             for (entry in entries) {
-                if (isNullRef(entry) || isNullRef(entry.type) || entry.amount <= 0L || entry.id < 0L) {
+                if (isNullRef(entry) || isNullRef(entry.type) || entry.amount <= 0L || entry.date <= 0L || entry.id < 0L) {
                     return "اطلاعات یکی از واریز/برداشت‌های پس‌انداز در فایل پشتیبان نامعتبر است."
+                }
+                if (entry.id > 0L && !seenEntryIds.add(entry.id)) {
+                    return "شناسه تکراری در جدول واریز/برداشت‌های پس‌انداز فایل پشتیبان یافت شد."
                 }
                 if (entry.goalId !in savingsGoalIds) {
                     return "ارجاع نامعتبر به هدف پس‌انداز در فایل پشتیبان یافت شد."
                 }
-                if (entry.transactionId != null && entry.transactionId !in transactionIds) {
-                    return "ارجاع نامعتبر به تراکنش در رکورد پس‌انداز یافت شد."
+                val entryTxId = entry.transactionId
+                if (entryTxId != null) {
+                    if (entryTxId !in transactionIds) {
+                        return "ارجاع نامعتبر به تراکنش در رکورد پس‌انداز یافت شد."
+                    }
+                    if (!seenEntryTxIds.add(entryTxId)) {
+                        return "ارجاع تکراری به تراکنش در جدول واریز/برداشت‌های پس‌انداز یافت شد."
+                    }
                 }
-                val delta = if (entry.type == com.example.data.local.entity.SavingsEntryType.DEPOSIT) {
-                    entry.amount
+                val currentBalance = goalNetBalances[entry.goalId] ?: 0L
+                goalNetBalances[entry.goalId] = if (entry.type == SavingsEntryType.DEPOSIT) {
+                    SafeMath.safeAdd(currentBalance, entry.amount)
                 } else {
-                    -entry.amount
+                    SafeMath.safeSubtract(currentBalance, entry.amount)
                 }
-                goalNetBalances[entry.goalId] = (goalNetBalances[entry.goalId] ?: 0L) + delta
             }
         }
         if (goalNetBalances.values.any { it < 0L }) {
             return "مجموع برداشت‌های یکی از اهداف پس‌انداز در فایل پشتیبان از مجموع واریزهای آن بیشتر است."
         }
 
-        // Group Expenses & Shares + FK checks to transactions & group_expenses
-        val groupExpenseIds = mutableSetOf<Long>()
+        // Group Expenses & Shares + FK checks to transactions & group_expenses + consistency
+        val groupExpensesById = mutableMapOf<Long, GroupExpenseEntity>()
+        val seenGroupExpenseTxIds = mutableSetOf<Long>()
         backupData.group_expenses?.let { groupList ->
             for (ge in groupList) {
                 if (isNullRef(ge) || isNullRef(ge.shareMode) || ge.id < 0L) {
                     return "اطلاعات یکی از هزینه‌های مشترک در فایل پشتیبان نامعتبر است."
                 }
-                if (ge.transactionId !in transactionIds) {
-                    return "ارجاع نامعتبر به تراکنش اصلی در هزینه مشترک یافت شد."
+                val parentTx = transactionsById[ge.transactionId]
+                    ?: return "ارجاع نامعتبر به تراکنش اصلی در هزینه مشترک یافت شد."
+                if (parentTx.type != TransactionType.EXPENSE) {
+                    return "تراکنش اصلی هزینه مشترک باید از نوع هزینه باشد."
                 }
-                if (ge.id > 0L && !groupExpenseIds.add(ge.id)) {
+                if (!seenGroupExpenseTxIds.add(ge.transactionId)) {
+                    return "تراکنش اصلی تکراری در جدول هزینه‌های مشترک فایل پشتیبان یافت شد."
+                }
+                if (ge.id > 0L && groupExpensesById.put(ge.id, ge) != null) {
                     return "شناسه تکراری در جدول هزینه‌های مشترک فایل پشتیبان یافت شد."
                 }
             }
         }
+        val groupExpenseIds = groupExpensesById.keys
         backupData.group_expense_shares?.let { shareList ->
+            val seenShareIds = mutableSetOf<Long>()
             for (share in shareList) {
                 if (isNullRef(share) || isNullOrBlankRef(share.personName) || share.amount < 0L || share.id < 0L) {
                     return "اطلاعات یکی از سهم‌های هزینه مشترک در فایل پشتیبان نامعتبر است."
                 }
-                if (share.groupExpenseId !in groupExpenseIds) {
-                    return "ارجاع نامعتبر به هزینه مشترک در جدول سهم‌ها یافت شد."
+                if (share.id > 0L && !seenShareIds.add(share.id)) {
+                    return "شناسه تکراری در جدول سهم‌های هزینه مشترک فایل پشتیبان یافت شد."
                 }
-                if (share.settledTransactionId != null && share.settledTransactionId !in transactionIds) {
-                    return "ارجاع نامعتبر به تراکنش تسویه در جدول سهم‌ها یافت شد."
+                val parentGroup = groupExpensesById[share.groupExpenseId]
+                    ?: return "ارجاع نامعتبر به هزینه مشترک در جدول سهم‌ها یافت شد."
+                val settledTxId = share.settledTransactionId
+                if (settledTxId != null) {
+                    if (!share.isSettled) {
+                        return "وضعیت تسویه و تراکنش تسویه در جدول سهم‌ها ناسازگار است."
+                    }
+                    if (settledTxId == parentGroup.transactionId) {
+                        return "تراکنش تسویه سهم نمی‌تواند همان تراکنش اصلی هزینه مشترک باشد."
+                    }
+                    val settledTx = transactionsById[settledTxId]
+                        ?: return "ارجاع نامعتبر به تراکنش تسویه در جدول سهم‌ها یافت شد."
+                    if (settledTx.type != TransactionType.INCOME) {
+                        return "تراکنش تسویه سهم هزینه مشترک باید از نوع درآمد باشد."
+                    }
                 }
-                if (share.settlementTransactionOwned && (!share.isSettled || share.settledTransactionId == null)) {
+                if (share.settlementTransactionOwned && (!share.isSettled || settledTxId == null)) {
                     return "وضعیت مالکیت تراکنش تسویه در جدول سهم‌ها نامعتبر است."
                 }
             }

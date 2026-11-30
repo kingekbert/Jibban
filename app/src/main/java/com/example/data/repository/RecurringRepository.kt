@@ -104,7 +104,7 @@ class RecurringRepository(
         } catch (e: Exception) {
             android.util.Log.e(
                 "RecurringRepo",
-                "Error executing recurring transaction ${recurring.id}: ${recurring.title}",
+                "Error executing recurring transaction id=${recurring.id}",
                 e
             )
             throw e

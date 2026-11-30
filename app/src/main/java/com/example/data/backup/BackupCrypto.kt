@@ -21,6 +21,7 @@ object BackupCrypto {
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val GCM_IV_LENGTH = 12
     private const val GCM_TAG_LENGTH = 128
+    private const val GCM_MIN_PAYLOAD_BYTES = GCM_IV_LENGTH + (GCM_TAG_LENGTH / 8)
 
     @Synchronized
     fun getOrCreateSecretKey(): SecretKey {
@@ -46,7 +47,9 @@ object BackupCrypto {
             return keyGenerator.generateKey()
         }
 
-        return (keyStore.getEntry(KEY_ALIAS, null) as KeyStore.SecretKeyEntry).secretKey
+        val entry = keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry
+            ?: throw IllegalStateException("کلید رمزنگاری پشتیبان در حافظه امن دستگاه معتبر نیست.")
+        return entry.secretKey
     }
 
     /**
@@ -74,19 +77,21 @@ object BackupCrypto {
             return DecryptResult.Error("فایل پشتیبان خالی است.")
         }
 
-        // 1. Detect if this is an unencrypted legacy JSON file (starts with '{' or whitespace + '{')
-        val preview = String(encryptedBytes.take(64).toByteArray(), Charsets.UTF_8).trimStart()
+        // 1. Detect if this is an unencrypted legacy JSON file (strip optional UTF-8 BOM + whitespace)
+        val preview = String(encryptedBytes.take(64).toByteArray(), Charsets.UTF_8)
+            .removePrefix("\uFEFF")
+            .trimStart()
         if (preview.startsWith("{")) {
             return try {
-                val fullText = String(encryptedBytes, Charsets.UTF_8)
+                val fullText = String(encryptedBytes, Charsets.UTF_8).removePrefix("\uFEFF")
                 DecryptResult.LegacyPlainJson(fullText)
             } catch (e: Exception) {
                 DecryptResult.Error("فایل متنی نامعتبر است: ${e.message}")
             }
         }
 
-        // 2. Validate encrypted file length
-        if (encryptedBytes.size <= GCM_IV_LENGTH) {
+        // 2. Validate encrypted file length (12-byte IV + at least 16-byte GCM auth tag)
+        if (encryptedBytes.size < GCM_MIN_PAYLOAD_BYTES) {
             return DecryptResult.Error("فایل پشتیبان ناقص یا آسیب‌دیده است.")
         }
 
@@ -99,7 +104,9 @@ object BackupCrypto {
                 return DecryptResult.Error("فایل بکاپ با این دستگاه قابل بازیابی نیست. اگر اپ را حذف و نصب کرده‌اید، کلید رمزنگاری از بین رفته است؛ از بکاپ JSON قابل حمل استفاده کنید.")
             }
 
-            val secretKey = (keyStore.getEntry(KEY_ALIAS, null) as KeyStore.SecretKeyEntry).secretKey
+            val secretKeyEntry = keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry
+                ?: return DecryptResult.Error("فایل بکاپ با این دستگاه قابل بازیابی نیست. اگر اپ را حذف و نصب کرده‌اید، کلید رمزنگاری از بین رفته است؛ از بکاپ JSON قابل حمل استفاده کنید.")
+            val secretKey = secretKeyEntry.secretKey
             val cipher = Cipher.getInstance(TRANSFORMATION)
             val gcmSpec = GCMParameterSpec(GCM_TAG_LENGTH, encryptedBytes, 0, GCM_IV_LENGTH)
             cipher.init(Cipher.DECRYPT_MODE, secretKey, gcmSpec)
@@ -127,7 +134,7 @@ object BackupCrypto {
      * Decodes a string (which might be Base64 or plain legacy JSON) and decrypts it.
      */
     fun decryptFromString(rawText: String): DecryptResult {
-        val trimmed = rawText.trim()
+        val trimmed = rawText.removePrefix("\uFEFF").trim()
         if (trimmed.isEmpty()) {
             return DecryptResult.Error("متن پشتیبان خالی است.")
         }

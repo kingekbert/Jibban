@@ -143,20 +143,40 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleIncomingIntent(intent: android.content.Intent?) {
-        val target = intent?.getStringExtra("navigate_to")
+        val rawTarget = intent?.getStringExtra("navigate_to")?.trim()
+        val target = rawTarget?.takeIf { it in ALLOWED_NAVIGATE_TARGETS }
         val autoScan = intent?.getBooleanExtra("extra_auto_scan", false) == true ||
-                target == "widget_scan"
+            target == "widget_scan"
         val scanSms = target == "scan_sms"
         val deepRoute = when (target) {
             "cheques" -> "cheques"
             "recurring" -> "recurring"
             else -> null
         }
-        val sharedText = intent?.getStringExtra("shared_sms_text")
+        val sharedText = sanitizeIncomingSharedText(intent?.getStringExtra("shared_sms_text"))
 
         navigateToWidgetScanState.value = autoScan
         navigateToScanSmsState.value = scanSms
         navigateToRouteState.value = deepRoute
         sharedSmsTextState.value = sharedText
+    }
+
+    companion object {
+        private val ALLOWED_NAVIGATE_TARGETS = setOf(
+            "cheques",
+            "recurring",
+            "scan_sms",
+            "widget_scan",
+            "import_sms"
+        )
+
+        internal fun sanitizeIncomingSharedText(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val cleaned = raw
+                .take(com.example.ui.screens.import_sms.SmsShareActivity.MAX_SHARED_SMS_LENGTH)
+                .filter { ch -> ch == '\n' || ch == '\t' || !ch.isISOControl() }
+                .trim()
+            return cleaned.ifBlank { null }
+        }
     }
 }

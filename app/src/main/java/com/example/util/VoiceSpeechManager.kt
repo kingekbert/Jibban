@@ -120,7 +120,7 @@ class VoiceSpeechManager(private val context: Context) {
                         override fun onResults(results: Bundle?) {
                             cancelTimeout()
                             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            Log.i(TAG, "onResults: matchesCount=${matches?.size ?: 0}, top=${matches?.firstOrNull()}")
+                            Log.i(TAG, "onResults: matchesCount=${matches?.size ?: 0}")
                             val text = matches?.firstOrNull()?.trim()
                             if (!text.isNullOrBlank()) {
                                 _state.value = VoiceRecognitionState.Success(text)
@@ -132,7 +132,6 @@ class VoiceSpeechManager(private val context: Context) {
                         override fun onPartialResults(partialResults: Bundle?) {
                             val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             val partial = matches?.firstOrNull()?.trim() ?: ""
-                            Log.d(TAG, "onPartialResults: $partial")
                             if (partial.isNotBlank()) {
                                 _state.value = VoiceRecognitionState.Processing(partial)
                             }

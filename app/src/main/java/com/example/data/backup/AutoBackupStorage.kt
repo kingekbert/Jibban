@@ -37,12 +37,13 @@ class AutoBackupStorage internal constructor(private val backupDir: File) {
         val target = backupFile()
         val temp = File(target.parentFile, TEMP_FILE_NAME)
         temp.writeText(jsonContent, Charsets.UTF_8)
-        if (target.exists()) {
-            target.delete()
-        }
+        // Prefer POSIX atomic rename in place without deleting existing target first
         if (!temp.renameTo(target)) {
-            target.writeText(jsonContent, Charsets.UTF_8)
-            temp.delete()
+            try {
+                target.writeText(jsonContent, Charsets.UTF_8)
+            } finally {
+                temp.delete()
+            }
         }
         System.currentTimeMillis()
     }

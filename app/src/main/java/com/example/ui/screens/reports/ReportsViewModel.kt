@@ -14,6 +14,7 @@ import com.example.data.repository.TransactionRepository
 import com.example.domain.model.CategorySummary
 import com.example.ui.screens.transactions.DateFilterPeriod
 import com.example.util.JalaliDate
+import com.example.util.SafeMath
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -146,7 +147,7 @@ class ReportsViewModel(
                 todayJalali.toEndOfDayTimestamp(zoneId)
             )
             DateFilterPeriod.WEEK -> Pair(
-                todayJalali.toStartOfDayTimestamp(zoneId) - (6 * 24 * 60 * 60 * 1000L),
+                todayJalali.toLocalDate().minusDays(6).atStartOfDay(zoneId).toInstant().toEpochMilli(),
                 todayJalali.toEndOfDayTimestamp(zoneId)
             )
             DateFilterPeriod.MONTH -> Pair(
@@ -157,20 +158,23 @@ class ReportsViewModel(
                 0L,
                 Long.MAX_VALUE
             )
-            DateFilterPeriod.CUSTOM -> Pair(
-                customStart ?: 0L,
-                customEnd ?: Long.MAX_VALUE
-            )
+            DateFilterPeriod.CUSTOM -> {
+                val rawStart = customStart ?: 0L
+                val rawEnd = customEnd ?: Long.MAX_VALUE
+                if (rawStart <= rawEnd) Pair(rawStart, rawEnd) else Pair(rawEnd, rawStart)
+            }
         }
 
         val selectedDayRange = selectedDay?.let { ts ->
             val dayJalali = JalaliDate.fromTimestamp(ts, zoneId)
             dayJalali.toStartOfDayTimestamp(zoneId)..dayJalali.toEndOfDayTimestamp(zoneId)
         }
+        val effectiveStart = selectedDayRange?.first ?: start
+        val effectiveEnd = selectedDayRange?.last ?: end
 
         val inRange = allTxWithDetails.filter { item ->
             val d = item.transaction.date
-            val inDateRange = if (selectedDayRange != null) (d in selectedDayRange) else (d in start..end)
+            val inDateRange = d in effectiveStart..effectiveEnd
             val inAccount = (accountId == null || item.transaction.accountId == accountId || item.transaction.toAccountId == accountId)
             val inCategory = (categoryIds.isEmpty() || (item.transaction.categoryId != null && categoryIds.contains(item.transaction.categoryId)))
             val inType = (filterType == null || item.transaction.type == filterType)
@@ -196,14 +200,14 @@ class ReportsViewModel(
         inRange.forEach { item ->
             val tx = item.transaction
             if (tx.type == TransactionType.INCOME) {
-                incomeSum += tx.amount
+                incomeSum = SafeMath.safeAdd(incomeSum, tx.amount)
             } else if (tx.type == TransactionType.EXPENSE) {
-                expenseSum += tx.amount
+                expenseSum = SafeMath.safeAdd(expenseSum, tx.amount)
             }
 
             if (tx.type == chartType) {
                 val catId = tx.categoryId ?: 0L
-                categoryAmountMap[catId] = (categoryAmountMap[catId] ?: 0L) + tx.amount
+                categoryAmountMap[catId] = SafeMath.safeAdd(categoryAmountMap[catId] ?: 0L, tx.amount)
                 categoryCountMap[catId] = (categoryCountMap[catId] ?: 0) + 1
                 if (!categoryNameMap.containsKey(catId)) {
                     categoryNameMap[catId] = item.categoryName ?: "سایر"
@@ -269,8 +273,8 @@ class ReportsViewModel(
             for (idx in monthRanges.indices) {
                 if (txDate in monthRanges[idx]) {
                     when (tx.type) {
-                        TransactionType.INCOME -> monthIncomes[idx] += tx.amount
-                        TransactionType.EXPENSE -> monthExpenses[idx] += tx.amount
+                        TransactionType.INCOME -> monthIncomes[idx] = SafeMath.safeAdd(monthIncomes[idx], tx.amount)
+                        TransactionType.EXPENSE -> monthExpenses[idx] = SafeMath.safeAdd(monthExpenses[idx], tx.amount)
                         else -> {}
                     }
                     break
@@ -280,11 +284,11 @@ class ReportsViewModel(
             // Update current/previous month expense insights
             if (tx.type == TransactionType.EXPENSE) {
                 if (txDate in curMonthRange) {
-                    curMonthExpense += tx.amount
+                    curMonthExpense = SafeMath.safeAdd(curMonthExpense, tx.amount)
                     val catId = tx.categoryId ?: 0L
-                    curMonthCategoryExpenses[catId] = (curMonthCategoryExpenses[catId] ?: 0L) + tx.amount
+                    curMonthCategoryExpenses[catId] = SafeMath.safeAdd(curMonthCategoryExpenses[catId] ?: 0L, tx.amount)
                 } else if (txDate in prevMonthRange) {
-                    prevMonthExpense += tx.amount
+                    prevMonthExpense = SafeMath.safeAdd(prevMonthExpense, tx.amount)
                 }
             }
         }
@@ -301,16 +305,16 @@ class ReportsViewModel(
         }
 
         val diffPercent: Double? = if (prevMonthExpense > 0) {
-            ((curMonthExpense - prevMonthExpense).toDouble() / prevMonthExpense.toDouble()) * 100.0
+            ((curMonthExpense.toDouble() - prevMonthExpense.toDouble()) / prevMonthExpense.toDouble()) * 100.0
         } else null
 
         val categoriesById = categoriesList.associateBy { it.id }
         val topCategoryEntry = curMonthCategoryExpenses.maxByOrNull { it.value }
         val topCategoryName = topCategoryEntry?.let { entry ->
-            categoriesById[entry.key]?.name ?: "نامشخص"
+            categoriesById[entry.key]?.name ?: "سایر"
         }
-        val topCategoryPercent = if (curMonthExpense > 0 && topCategoryEntry != null) {
-            (topCategoryEntry.value.toFloat() / curMonthExpense.toFloat()) * 100f
+        val topCategoryPercent = if (curMonthExpense > 0L && topCategoryEntry != null) {
+            ((topCategoryEntry.value.toDouble() / curMonthExpense.toDouble()) * 100.0).toFloat()
         } else 0f
 
         val insight = FinancialInsight(
@@ -343,15 +347,15 @@ class ReportsViewModel(
             categories = categoriesList,
             totalIncome = incomeSum,
             totalExpense = expenseSum,
-            netBalance = incomeSum - expenseSum,
+            netBalance = SafeMath.safeSubtract(incomeSum, expenseSum),
             categorySummaries = summaries,
             monthlyTrends = sixMonthsTrends,
             budgetProgressList = budgetProgressList,
             financialInsight = insight,
             filteredTransactions = inRange,
             totalTransactionsCount = allTxWithDetails.size,
-            currentStartTimestamp = start,
-            currentEndTimestamp = end,
+            currentStartTimestamp = effectiveStart,
+            currentEndTimestamp = effectiveEnd,
             isLoading = false
         )
     }.flowOn(Dispatchers.Default).stateIn(

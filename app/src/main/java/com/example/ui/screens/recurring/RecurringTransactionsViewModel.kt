@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.relation.RecurringWithDetails
 import com.example.data.repository.RecurringRepository
 import com.example.data.repository.TransactionRepository
+import com.example.util.SafeMath
+import com.example.util.SafeMath.safeSumOf
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -57,12 +59,16 @@ class RecurringTransactionsViewModel(
 
         val monthlyCommitment = activeItems
             .filter { it.recurring.type == com.example.data.local.entity.TransactionType.EXPENSE }
-            .sumOf { item ->
+            .safeSumOf { item ->
                 when (item.recurring.period) {
-                    com.example.data.local.entity.RecurrencePeriod.DAILY -> item.recurring.amount * 30
-                    com.example.data.local.entity.RecurrencePeriod.WEEKLY -> item.recurring.amount * 4
+                    com.example.data.local.entity.RecurrencePeriod.DAILY -> {
+                        if (item.recurring.amount > Long.MAX_VALUE / 30L) Long.MAX_VALUE else item.recurring.amount * 30L
+                    }
+                    com.example.data.local.entity.RecurrencePeriod.WEEKLY -> {
+                        if (item.recurring.amount > Long.MAX_VALUE / 4L) Long.MAX_VALUE else item.recurring.amount * 4L
+                    }
                     com.example.data.local.entity.RecurrencePeriod.MONTHLY -> item.recurring.amount
-                    com.example.data.local.entity.RecurrencePeriod.YEARLY -> item.recurring.amount / 12
+                    com.example.data.local.entity.RecurrencePeriod.YEARLY -> item.recurring.amount / 12L
                 }
             }
 
@@ -122,7 +128,7 @@ class RecurringTransactionsViewModel(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                android.util.Log.e("RecurringVM", "Failed to execute recurring item ${item.recurring.id}: ${item.recurring.title}", e)
+                android.util.Log.e("RecurringVM", "Failed to execute recurring item id=${item.recurring.id}", e)
                 _errorMessage.value = e.message ?: "خطا در ثبت تراکنش"
                 onError()
             } finally {

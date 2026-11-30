@@ -15,6 +15,7 @@ import com.example.data.repository.TransactionRepository
 import com.example.domain.transaction.DeletedTransactionSnapshot
 import com.example.domain.validation.FinancialValidationException
 import com.example.util.JalaliDate
+import com.example.util.SafeMath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -177,16 +178,23 @@ class TransactionsViewModel(
                 periodEnd = todayJalali.toEndOfDayTimestamp(zoneId)
             }
             DateFilterPeriod.WEEK -> {
-                periodStart = todayJalali.toStartOfDayTimestamp(zoneId) - (6 * 24 * 60 * 60 * 1000L)
-                periodEnd = Long.MAX_VALUE
+                periodStart = todayJalali.toLocalDate().minusDays(6).atStartOfDay(zoneId).toInstant().toEpochMilli()
+                periodEnd = todayJalali.toEndOfDayTimestamp(zoneId)
             }
             DateFilterPeriod.MONTH -> {
                 periodStart = JalaliDate.getStartOfCurrentMonth(zoneId)
                 periodEnd = JalaliDate.getEndOfCurrentMonth(zoneId)
             }
             DateFilterPeriod.CUSTOM -> {
-                periodStart = customStart ?: 0L
-                periodEnd = customEnd ?: Long.MAX_VALUE
+                val rawStart = customStart ?: 0L
+                val rawEnd = customEnd ?: Long.MAX_VALUE
+                if (rawStart <= rawEnd) {
+                    periodStart = rawStart
+                    periodEnd = rawEnd
+                } else {
+                    periodStart = rawEnd
+                    periodEnd = rawStart
+                }
             }
             DateFilterPeriod.ALL -> {
                 periodStart = Long.MIN_VALUE
@@ -211,8 +219,11 @@ class TransactionsViewModel(
         val filtered = transactions.filter { tx ->
             val date = tx.transaction.date
 
-            val matchesPeriod = period == DateFilterPeriod.ALL || (date in periodStart..periodEnd)
-            val matchesDay = selectedDayRange == null || (date in selectedDayRange)
+            val matchesDate = if (selectedDayRange != null) {
+                date in selectedDayRange
+            } else {
+                period == DateFilterPeriod.ALL || (date in periodStart..periodEnd)
+            }
             val matchesType = type == null || tx.transaction.type == type
             val matchesAccount = accountId == null || tx.transaction.accountId == accountId || tx.transaction.toAccountId == accountId
             val matchesCategory = categoryIds.isEmpty() || (tx.transaction.categoryId != null && categoryIds.contains(tx.transaction.categoryId))
@@ -232,16 +243,16 @@ class TransactionsViewModel(
                     matchesAmount
             }
 
-            matchesPeriod && matchesDay && matchesType && matchesAccount && matchesCategory && matchesQuery && matchesBookmarked
+            matchesDate && matchesType && matchesAccount && matchesCategory && matchesQuery && matchesBookmarked
         }
 
-        // Compute total income and expense for filtered list
+        // Compute total income and expense for filtered list (transfers excluded)
         var incomeSum = 0L
         var expenseSum = 0L
         filtered.forEach { item ->
             when (item.transaction.type) {
-                TransactionType.INCOME -> incomeSum += item.transaction.amount
-                TransactionType.EXPENSE -> expenseSum += item.transaction.amount
+                TransactionType.INCOME -> incomeSum = SafeMath.safeAdd(incomeSum, item.transaction.amount)
+                TransactionType.EXPENSE -> expenseSum = SafeMath.safeAdd(expenseSum, item.transaction.amount)
                 TransactionType.TRANSFER -> {}
             }
         }

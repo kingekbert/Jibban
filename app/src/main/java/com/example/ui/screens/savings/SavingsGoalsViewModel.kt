@@ -9,6 +9,7 @@ import com.example.data.local.relation.SavingsGoalWithDetails
 import com.example.data.repository.AccountRepository
 import com.example.data.repository.SavingsGoalRepository
 import com.example.data.repository.TransactionRepository
+import com.example.util.SafeMath.safeSumOf
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -41,9 +42,11 @@ class SavingsGoalsViewModel(
         accountRepository.getAll(),
         _successMessage
     ) { goalsList, accountsList, message ->
-        val totalTarget = goalsList.sumOf { it.goal.targetAmount }
-        val totalSaved = goalsList.sumOf { it.currentAmount }
-        val progress = if (totalTarget > 0) (totalSaved.toFloat() / totalTarget).coerceIn(0f, 1f) else 0f
+        val totalTarget = goalsList.safeSumOf { it.goal.targetAmount }
+        val totalSaved = goalsList.safeSumOf { it.currentAmount }
+        val progress = if (totalTarget > 0L) {
+            (totalSaved.toDouble() / totalTarget.toDouble()).toFloat().coerceIn(0f, 1f)
+        } else 0f
         val active = goalsList.count { !it.isCompleted }
         val completed = goalsList.count { it.isCompleted }
 

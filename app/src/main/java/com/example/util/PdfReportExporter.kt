@@ -1,5 +1,6 @@
 package com.example.util
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
@@ -96,9 +97,7 @@ object PdfReportExporter {
             }
             writer.finishCurrentPage()
 
-            val exportsDir = File(context.cacheDir, "exports")
-            exportsDir.mkdirs()
-            val outFile = File(exportsDir, fileName)
+            val outFile = resolveSafeOutputFile(context, fileName, reportData.generatedAt)
             FileOutputStream(outFile).use { fos ->
                 document.writeTo(fos)
             }
@@ -106,6 +105,27 @@ object PdfReportExporter {
         } finally {
             document.close()
         }
+    }
+
+    internal fun resolveSafeOutputFile(
+        context: Context,
+        fileName: String,
+        generatedAt: Long = System.currentTimeMillis()
+    ): File {
+        val exportsDir = File(context.cacheDir, "exports")
+        exportsDir.mkdirs()
+        CsvExporter.cleanupStaleExports(exportsDir)
+        val safeName = CsvExporter.sanitizeExportFileName(
+            rawFileName = fileName,
+            defaultName = defaultFileName(generatedAt),
+            requiredExtension = ".pdf"
+        )
+        return File(exportsDir, safeName)
+    }
+
+    internal fun formatNetBalanceForPdf(netBalance: Long): String {
+        val netPrefix = if (netBalance < 0L) "- " else if (netBalance > 0L) "+ " else ""
+        return "$netPrefix${AmountFormatter.format(SafeMath.safeAbs(netBalance))}"
     }
 
     fun sharePdfFile(context: Context, file: File) {
@@ -118,6 +138,7 @@ object PdfReportExporter {
             type = "application/pdf"
             putExtra(Intent.EXTRA_STREAM, fileUri)
             putExtra(Intent.EXTRA_SUBJECT, "گزارش مالی جیب‌بان")
+            clipData = ClipData.newRawUri("Jeebban PDF Report", fileUri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(intent, "اشتراک‌گذاری گزارش PDF").apply {
@@ -334,8 +355,7 @@ object PdfReportExporter {
                 valueColor = COLOR_EXPENSE,
                 bgColor = COLOR_EXPENSE_BG
             )
-            val netPrefix = if (data.netBalance < 0L) "- " else if (data.netBalance > 0L) "+ " else ""
-            val netValueText = "$netPrefix${AmountFormatter.format(kotlin.math.abs(data.netBalance))}"
+            val netValueText = formatNetBalanceForPdf(data.netBalance)
             drawMetricCard(
                 rect = netRect,
                 label = "تراز دوره",
