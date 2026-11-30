@@ -42,12 +42,13 @@ object ReminderNotificationHelper {
 
     private fun hasNotificationPermission(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            return ContextCompat.checkSelfPermission(
+            val granted = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return false
         }
-        return true
+        return NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 
     private fun buildRoutePendingIntent(context: Context, routeKey: String, requestCode: Int): PendingIntent {
@@ -205,12 +206,31 @@ object ReminderNotificationHelper {
         ) {
             return false
         }
+        val manager = NotificationManagerCompat.from(context)
+        if (!manager.areNotificationsEnabled()) return false
         return try {
-            NotificationManagerCompat.from(context).notify(notificationId, notification)
+            manager.notify(notificationId, notification)
             true
         } catch (_: SecurityException) {
             // Permission may have been revoked between check and notify
             false
         }
+    }
+
+    fun cancelChequeReminders(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(CHEQUE_NOTIFICATION_ID)
+        }
+    }
+
+    fun cancelRecurringReminders(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(RECURRING_NOTIFICATION_ID)
+        }
+    }
+
+    fun cancelAll(context: Context) {
+        cancelChequeReminders(context)
+        cancelRecurringReminders(context)
     }
 }

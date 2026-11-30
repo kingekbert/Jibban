@@ -11,6 +11,7 @@ import com.example.data.local.entity.TransactionType
 import com.example.data.repository.AccountRepository
 import com.example.data.repository.CategoryRepository
 import com.example.data.repository.RecurringRepository
+import com.example.util.toEnglishDigits
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,6 +34,7 @@ data class AddRecurringUiState(
     val accounts: List<AccountEntity> = emptyList(),
     val categories: List<CategoryEntity> = emptyList(),
     val isEditing: Boolean = false,
+    val isSaving: Boolean = false,
     val isSaved: Boolean = false,
     val errorMessage: String? = null
 )
@@ -134,6 +136,7 @@ class AddRecurringTransactionViewModel(
 
     fun save() {
         val state = _uiState.value
+        if (state.isSaving || state.isSaved) return
         if (state.title.isBlank()) {
             _uiState.update { it.copy(errorMessage = "لطفاً عنوان را وارد کنید") }
             return
@@ -157,7 +160,7 @@ class AddRecurringTransactionViewModel(
             }
         }
         val totalInst = if (state.isInstallment) {
-            val parsed = state.totalInstallments.trim().toIntOrNull()
+            val parsed = state.totalInstallments.trim().toEnglishDigits().toIntOrNull()
             if (parsed == null || parsed <= 0) {
                 _uiState.update { it.copy(errorMessage = "تعداد کل اقساط باید یک عدد صحیح بزرگتر از صفر باشد") }
                 return
@@ -173,6 +176,7 @@ class AddRecurringTransactionViewModel(
         }
         if (!isSaving.compareAndSet(false, true)) return
 
+        _uiState.update { it.copy(isSaving = true, errorMessage = null) }
         viewModelScope.launch {
             try {
                 val currentExisting = existingRecurring
@@ -214,11 +218,11 @@ class AddRecurringTransactionViewModel(
                     )
                     recurringRepository.insert(entity)
                 }
-                _uiState.update { it.copy(isSaved = true) }
+                _uiState.update { it.copy(isSaving = false, isSaved = true) }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(errorMessage = e.message ?: "خطا در ذخیره تراکنش دوره‌ای") }
+                _uiState.update { it.copy(isSaving = false, errorMessage = e.message ?: "خطا در ذخیره تراکنش دوره‌ای") }
             } finally {
                 isSaving.set(false)
             }

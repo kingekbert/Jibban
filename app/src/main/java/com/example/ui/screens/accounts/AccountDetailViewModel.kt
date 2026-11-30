@@ -12,11 +12,14 @@ import com.example.data.repository.AccountRepository
 import com.example.data.repository.SmsPatternRepository
 import com.example.data.repository.TransactionRepository
 import com.example.util.JalaliDate
+import com.example.util.SafeMath
 import com.example.util.toEnglishDigits
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.ZoneId
@@ -29,6 +32,7 @@ enum class AccountDateRangeFilter(val label: String) {
 }
 
 data class AccountDetailUiState(
+    val isLoading: Boolean = false,
     val accountWithBalance: AccountWithBalance? = null,
     val transactions: List<TransactionWithDetails> = emptyList(),
     val filteredTransactions: List<TransactionWithDetails> = emptyList(),
@@ -109,15 +113,15 @@ class AccountDetailViewModel(
             val t = tx.transaction
             if (t.accountId == accountId) {
                 if (t.type == TransactionType.EXPENSE) {
-                    expenseSum += t.amount
+                    expenseSum = SafeMath.safeAdd(expenseSum, t.amount)
                 } else if (t.type == TransactionType.INCOME) {
-                    incomeSum += t.amount
+                    incomeSum = SafeMath.safeAdd(incomeSum, t.amount)
                 } else if (t.type == TransactionType.TRANSFER) {
-                    expenseSum += t.amount
+                    expenseSum = SafeMath.safeAdd(expenseSum, t.amount)
                 }
             }
             if (t.toAccountId == accountId && t.type == TransactionType.TRANSFER) {
-                incomeSum += t.amount
+                incomeSum = SafeMath.safeAdd(incomeSum, t.amount)
             }
         }
 
@@ -169,6 +173,7 @@ class AccountDetailViewModel(
         } else 0L
 
         AccountDetailUiState(
+            isLoading = false,
             accountWithBalance = accountWithBalance,
             transactions = transactions,
             filteredTransactions = filtered,
@@ -185,10 +190,10 @@ class AccountDetailViewModel(
             isReconciliationSynced = diff == 0L,
             hasSnapshots = validLatestSnapshot != null
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = AccountDetailUiState()
+        initialValue = AccountDetailUiState(isLoading = true)
     )
 
     fun setSearchQuery(query: String) {

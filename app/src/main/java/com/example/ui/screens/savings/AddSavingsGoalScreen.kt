@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -138,17 +139,26 @@ fun AddSavingsGoalScreen(
                 ) {
                     Button(
                         onClick = { viewModel.save() },
+                        enabled = !state.isSaving && !state.isSaved,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Icon(Icons.Default.Check, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (state.isEditing) "ذخیره تغییرات" else "ایجاد هدف پس‌انداز",
-                            fontWeight = FontWeight.Bold
-                        )
+                        if (state.isSaving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Icon(Icons.Default.Check, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (state.isEditing) "ذخیره تغییرات" else "ایجاد هدف پس‌انداز",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -217,8 +227,9 @@ fun AddSavingsGoalScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.height(4.dp))
+                        val selectedTargetDate = state.targetDate
                         Text(
-                            text = if (state.targetDate != null) DateFormatter.formatJalali(state.targetDate!!) else "تعیین‌نشده (نامحدود)",
+                            text = if (selectedTargetDate != null) DateFormatter.formatJalali(selectedTargetDate) else "تعیین‌نشده (نامحدود)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )

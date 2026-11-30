@@ -46,9 +46,9 @@ internal fun NavGraphBuilder.addSmsRoutes(
         ImportSmsScreen(
             viewModel = viewModel,
             initialText = initialText,
-            onNavigateBack = { navController.popBackStack() },
+            onNavigateBack = { navController.safePopBackStack() },
             onNavigateToPatternLearner = { text ->
-                navController.navigate(Screen.PatternLearner.createRoute(null, text))
+                navController.navigateSingleTop(Screen.PatternLearner.createRoute(null, text))
             }
         )
     }
@@ -67,15 +67,15 @@ internal fun NavGraphBuilder.addSmsRoutes(
         ScanSmsScreen(
             viewModel = viewModel,
             sharedScanViewModel = sharedScanViewModel,
-            onNavigateBack = { navController.popBackStack() },
+            onNavigateBack = { navController.safePopBackStack() },
             onNavigateToPreConfirm = {
-                navController.navigate(Screen.PreConfirm.route)
+                navController.navigateSingleTop(Screen.PreConfirm.route)
             },
             onNavigateToPatternLearnerWithText = { text ->
-                navController.navigate(Screen.PatternLearner.createRoute(null, text))
+                navController.navigateSingleTop(Screen.PatternLearner.createRoute(null, text))
             },
             onNavigateToReconciliation = { accId ->
-                navController.navigate(Screen.Reconciliation.createRoute(accId))
+                navController.navigateSingleTop(Screen.Reconciliation.createRoute(accId))
             }
         )
     }
@@ -93,12 +93,12 @@ internal fun NavGraphBuilder.addSmsRoutes(
         WidgetScanScreen(
             viewModel = viewModel,
             sharedScanViewModel = sharedScanViewModel,
-            onNavigateBack = { navController.popBackStack() },
+            onNavigateBack = { navController.safePopBackStack() },
             onNavigateToPreConfirm = {
-                navController.navigate(Screen.PreConfirm.route)
+                navController.navigateSingleTop(Screen.PreConfirm.route)
             },
             onNavigateToFullScan = {
-                navController.navigate(Screen.ScanSms.route)
+                navController.navigateSingleTop(Screen.ScanSms.route)
             }
         )
     }
@@ -118,9 +118,9 @@ internal fun NavGraphBuilder.addSmsRoutes(
         PreConfirmScreen(
             viewModel = viewModel,
             sharedScanViewModel = sharedScanViewModel,
-            onNavigateBack = { navController.popBackStack() },
+            onNavigateBack = { navController.safePopBackStack() },
             onNavigateToReconciliation = { accId ->
-                navController.navigate(Screen.Reconciliation.createRoute(accId))
+                navController.navigateSingleTop(Screen.Reconciliation.createRoute(accId))
             }
         )
     }
@@ -159,7 +159,7 @@ internal fun NavGraphBuilder.addSmsRoutes(
         )
         SmsPatternLearnerScreen(
             viewModel = viewModel,
-            onNavigateBack = { navController.popBackStack() }
+            onNavigateBack = { navController.safePopBackStack() }
         )
     }
 }

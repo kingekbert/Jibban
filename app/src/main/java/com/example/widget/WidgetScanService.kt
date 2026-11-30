@@ -47,7 +47,7 @@ class WidgetScanViewsFactory(private val context: Context) : RemoteViewsService.
                 categories = appModule.categoryRepository.allCategories.firstOrNull() ?: emptyList()
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("WidgetScanService", "Failed loading widget categories: ${e.javaClass.simpleName}")
         }
     }
 

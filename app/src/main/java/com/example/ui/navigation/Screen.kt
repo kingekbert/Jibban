@@ -28,7 +28,7 @@ sealed class Screen(val route: String) {
     object ImportSms : Screen("import_sms?initialText={initialText}") {
         fun createRoute(initialText: String? = null): String {
             return if (!initialText.isNullOrBlank()) {
-                val encoded = java.net.URLEncoder.encode(initialText, "UTF-8")
+                val encoded = android.net.Uri.encode(initialText)
                 "import_sms?initialText=$encoded"
             } else {
                 "import_sms"
@@ -72,7 +72,7 @@ sealed class Screen(val route: String) {
         fun createRoute(accountId: Long? = null, initialText: String? = null, patternId: Long? = null): String {
             val accPart = if (accountId != null) "accountId=$accountId" else "accountId=-1"
             val textPart = if (!initialText.isNullOrBlank()) {
-                "&initialText=" + java.net.URLEncoder.encode(initialText, "UTF-8")
+                "&initialText=" + android.net.Uri.encode(initialText)
             } else ""
             val patternPart = if (patternId != null) "&patternId=$patternId" else "&patternId=-1"
             return "pattern_learner?$accPart$textPart$patternPart"

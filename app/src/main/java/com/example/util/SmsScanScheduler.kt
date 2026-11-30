@@ -8,12 +8,22 @@ import android.content.Context
 object SmsScanScheduler {
     const val JOB_ID = 7301
 
-    fun schedule(context: Context, intervalHours: Int) {
+    fun schedule(context: Context, intervalHours: Int, forceReschedule: Boolean = false) {
         val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
         val clampedHours = intervalHours.coerceIn(1, 24)
         val intervalMs = clampedHours * 60L * 60L * 1000L
-
         val componentName = ComponentName(context, SmsPeriodicScanJobService::class.java)
+
+        if (!forceReschedule) {
+            val existing = runCatching { scheduler.getPendingJob(JOB_ID) }.getOrNull()
+            if (existing != null &&
+                existing.service == componentName &&
+                existing.intervalMillis == intervalMs
+            ) {
+                return
+            }
+        }
+
         val jobInfo = JobInfo.Builder(JOB_ID, componentName)
             .setPeriodic(intervalMs)
             .setPersisted(true)
@@ -32,12 +42,13 @@ object SmsScanScheduler {
         }
     }
 
-    fun syncSchedule(context: Context) {
-        val prefs = Preferences(context.applicationContext)
+    fun syncSchedule(context: Context, forceReschedule: Boolean = false) {
+        val appContext = context.applicationContext
+        val prefs = Preferences(appContext)
         if (prefs.isPeriodicSmsScanEnabled) {
-            schedule(context.applicationContext, prefs.periodicSmsScanIntervalHours)
+            schedule(appContext, prefs.periodicSmsScanIntervalHours, forceReschedule = forceReschedule)
         } else {
-            cancel(context.applicationContext)
+            cancel(appContext)
         }
     }
 }

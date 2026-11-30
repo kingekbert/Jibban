@@ -474,8 +474,9 @@ fun TransactionsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (state.selectedDayTimestamp != null) {
-                            val dayFormatted = JalaliDate.fromTimestamp(state.selectedDayTimestamp!!).format(includeDayName = true)
+                        val selectedDay = state.selectedDayTimestamp
+                        if (selectedDay != null) {
+                            val dayFormatted = JalaliDate.fromTimestamp(selectedDay).format(includeDayName = true)
                             InputChip(
                                 selected = true,
                                 onClick = { viewModel.clearDayFilter() },

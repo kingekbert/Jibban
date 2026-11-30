@@ -27,6 +27,7 @@ data class AddChequeUiState(
     val note: String = "",
     val accounts: List<AccountEntity> = emptyList(),
     val isEditing: Boolean = false,
+    val isSaving: Boolean = false,
     val isSaved: Boolean = false,
     val errorMessage: String? = null
 )
@@ -84,6 +85,7 @@ class AddChequeViewModel(
 
     fun save() {
         val state = _uiState.value
+        if (state.isSaving || state.isSaved) return
         if (state.sayadNumber.isBlank()) {
             _uiState.update { it.copy(errorMessage = "لطفاً شناسه ۱۶ رقمی صیاد یا شماره چک را وارد کنید") }
             return
@@ -102,6 +104,7 @@ class AddChequeViewModel(
         }
         if (!isSaving.compareAndSet(false, true)) return
 
+        _uiState.update { it.copy(isSaving = true, errorMessage = null) }
         viewModelScope.launch {
             try {
                 val currentExisting = existingCheque
@@ -136,11 +139,11 @@ class AddChequeViewModel(
                     )
                     chequeRepository.insert(cheque)
                 }
-                _uiState.update { it.copy(isSaved = true) }
+                _uiState.update { it.copy(isSaving = false, isSaved = true) }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(errorMessage = e.message ?: "خطا در ذخیره اطلاعات چک") }
+                _uiState.update { it.copy(isSaving = false, errorMessage = e.message ?: "خطا در ذخیره اطلاعات چک") }
             } finally {
                 isSaving.set(false)
             }

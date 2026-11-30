@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class AddAccountUiState(
     val accountId: Long? = null,
@@ -56,6 +57,7 @@ class AddAccountViewModel(
 
     private var conversationsJob: Job? = null
     private var loadedAccount: AccountEntity? = null
+    private val isSavingGuard = AtomicBoolean(false)
 
     init {
         if (editAccountId != null && editAccountId > 0) {
@@ -229,59 +231,71 @@ class AddAccountViewModel(
 
     fun saveAccount() {
         val state = _uiState.value
+        if (state.isLoading || state.isSuccess) return
         if (state.name.isBlank()) {
             _uiState.value = state.copy(errorMessage = "نام حساب نمی‌تواند خالی باشد")
             return
         }
+        if (!isSavingGuard.compareAndSet(false, true)) return
 
         viewModelScope.launch {
             _uiState.value = state.copy(isLoading = true, errorMessage = null)
+            try {
+                val now = System.currentTimeMillis()
+                val finalLogo = if (state.isNoLogo) {
+                    null
+                } else if (state.logoImage != null) {
+                    null
+                } else {
+                    state.logoResName ?: BankLogos.detectBank(state.cardNumber, state.name)?.id
+                }
 
-            val now = System.currentTimeMillis()
-            val finalLogo = if (state.isNoLogo) {
-                null
-            } else if (state.logoImage != null) {
-                null
-            } else {
-                state.logoResName ?: BankLogos.detectBank(state.cardNumber, state.name)?.id
+                val finalImage = if (state.isNoLogo) null else state.logoImage
+                val finalColor = BankLogos.getBankById(finalLogo)?.color?.toInt()
+                    ?: BankLogos.detectBank(state.cardNumber, state.name)?.color?.toInt()
+                    ?: DEFAULT_ACCOUNT_COLOR
+
+                val existing = loadedAccount
+                val account = AccountEntity(
+                    id = state.accountId ?: 0L,
+                    name = state.name.trim(),
+                    type = state.type,
+                    initialBalance = state.initialBalance,
+                    color = finalColor,
+                    icon = state.icon,
+                    cardNumber = state.cardNumber.ifBlank { null },
+                    shabaNumber = state.shabaNumber.ifBlank { null },
+                    cardExpiry = state.cardExpiry.ifBlank { null },
+                    logoResName = finalLogo,
+                    logoImage = finalImage,
+                    sortOrder = existing?.sortOrder ?: 0,
+                    createdAt = existing?.createdAt ?: now,
+                    updatedAt = now
+                )
+
+                val savedAccountId = if (state.isEditing && state.accountId != null) {
+                    accountRepository.updateAccount(account)
+                    state.accountId
+                } else {
+                    accountRepository.insertAccount(account)
+                }
+
+                // Persist SMS Senders binding for this account
+                if (savedAccountId > 0) {
+                    accountSmsSenderRepository.setSendersForAccount(savedAccountId, state.smsSenders)
+                }
+
+                _uiState.value = _uiState.value.copy(isLoading = false, isSuccess = true)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    errorMessage = e.message ?: "خطا در ذخیره اطلاعات حساب"
+                )
+            } finally {
+                isSavingGuard.set(false)
             }
-
-            val finalImage = if (state.isNoLogo) null else state.logoImage
-            val finalColor = BankLogos.getBankById(finalLogo)?.color?.toInt()
-                ?: BankLogos.detectBank(state.cardNumber, state.name)?.color?.toInt()
-                ?: DEFAULT_ACCOUNT_COLOR
-
-            val existing = loadedAccount
-            val account = AccountEntity(
-                id = state.accountId ?: 0L,
-                name = state.name.trim(),
-                type = state.type,
-                initialBalance = state.initialBalance,
-                color = finalColor,
-                icon = state.icon,
-                cardNumber = state.cardNumber.ifBlank { null },
-                shabaNumber = state.shabaNumber.ifBlank { null },
-                cardExpiry = state.cardExpiry.ifBlank { null },
-                logoResName = finalLogo,
-                logoImage = finalImage,
-                sortOrder = existing?.sortOrder ?: 0,
-                createdAt = existing?.createdAt ?: now,
-                updatedAt = now
-            )
-
-            val savedAccountId = if (state.isEditing && state.accountId != null) {
-                accountRepository.updateAccount(account)
-                state.accountId
-            } else {
-                accountRepository.insertAccount(account)
-            }
-
-            // Persist SMS Senders binding for this account
-            if (savedAccountId > 0) {
-                accountSmsSenderRepository.setSendersForAccount(savedAccountId, state.smsSenders)
-            }
-
-            _uiState.value = _uiState.value.copy(isLoading = false, isSuccess = true)
         }
     }
 

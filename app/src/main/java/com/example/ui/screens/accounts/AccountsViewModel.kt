@@ -8,6 +8,7 @@ import com.example.data.local.entity.SmsPatternEntity
 import com.example.data.local.relation.AccountWithBalance
 import com.example.data.repository.AccountRepository
 import com.example.data.repository.SmsPatternRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -34,7 +35,13 @@ class AccountsViewModel(
 
     fun deleteAccount(account: AccountEntity) {
         viewModelScope.launch {
-            accountRepository.deleteAccount(account)
+            try {
+                accountRepository.deleteAccount(account)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                android.util.Log.w("AccountsViewModel", "Failed to delete account: ${e.javaClass.simpleName}")
+            }
         }
     }
 
@@ -46,7 +53,13 @@ class AccountsViewModel(
             val updatedCurrent = item.account.copy(sortOrder = index - 1)
             val updatedPrev = prev.account.copy(sortOrder = index)
             viewModelScope.launch {
-                accountRepository.updateAccounts(listOf(updatedCurrent, updatedPrev))
+                try {
+                    accountRepository.updateAccounts(listOf(updatedCurrent, updatedPrev))
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    android.util.Log.w("AccountsViewModel", "Failed to move account up: ${e.javaClass.simpleName}")
+                }
             }
         }
     }
@@ -59,7 +72,13 @@ class AccountsViewModel(
             val updatedCurrent = item.account.copy(sortOrder = index + 1)
             val updatedNext = next.account.copy(sortOrder = index)
             viewModelScope.launch {
-                accountRepository.updateAccounts(listOf(updatedCurrent, updatedNext))
+                try {
+                    accountRepository.updateAccounts(listOf(updatedCurrent, updatedNext))
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    android.util.Log.w("AccountsViewModel", "Failed to move account down: ${e.javaClass.simpleName}")
+                }
             }
         }
     }
@@ -70,7 +89,13 @@ class AccountsViewModel(
             item.account.copy(sortOrder = index)
         }
         viewModelScope.launch {
-            accountRepository.updateAccounts(updated)
+            try {
+                accountRepository.updateAccounts(updated)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                android.util.Log.w("AccountsViewModel", "Failed to reorder accounts: ${e.javaClass.simpleName}")
+            }
         }
     }
 

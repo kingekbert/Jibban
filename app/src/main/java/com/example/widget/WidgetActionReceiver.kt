@@ -3,8 +3,12 @@ package com.example.widget
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
@@ -53,9 +57,16 @@ class WidgetActionReceiver : BroadcastReceiver() {
                     return
                 }
                 val pendingResult = goAsync()
-                CoroutineScope(Dispatchers.IO).launch {
+                val handler = CoroutineExceptionHandler { _, throwable ->
+                    Log.e("WidgetActionReceiver", "Widget scan error: ${throwable.javaClass.simpleName}")
+                }
+                CoroutineScope(SupervisorJob() + Dispatchers.IO + handler).launch {
                     try {
                         WidgetBackgroundScanner.performBackgroundScan(context)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        Log.e("WidgetActionReceiver", "Widget scan failed: ${e.javaClass.simpleName}")
                     } finally {
                         pendingResult.finish()
                     }
@@ -78,9 +89,16 @@ class WidgetActionReceiver : BroadcastReceiver() {
                     context.startActivity(pickerIntent)
                 } else {
                     val pendingResult = goAsync()
-                    CoroutineScope(Dispatchers.IO).launch {
+                    val handler = CoroutineExceptionHandler { _, throwable ->
+                        Log.e("WidgetActionReceiver", "Widget quick register error: ${throwable.javaClass.simpleName}")
+                    }
+                    CoroutineScope(SupervisorJob() + Dispatchers.IO + handler).launch {
                         try {
                             WidgetQuickRegister.registerFromIntent(context, intent)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: Exception) {
+                            Log.e("WidgetActionReceiver", "Widget quick register failed: ${e.javaClass.simpleName}")
                         } finally {
                             pendingResult.finish()
                         }

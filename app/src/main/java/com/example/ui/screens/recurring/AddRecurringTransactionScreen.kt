@@ -27,6 +27,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -127,17 +128,26 @@ fun AddRecurringTransactionScreen(
                 ) {
                     Button(
                         onClick = { viewModel.save() },
+                        enabled = !state.isSaving && !state.isSaved,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Icon(Icons.Default.Check, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (state.isEditing) "ذخیره تغییرات" else "ذخیره و فعال‌سازی",
-                            fontWeight = FontWeight.Bold
-                        )
+                        if (state.isSaving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Icon(Icons.Default.Check, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (state.isEditing) "ذخیره تغییرات" else "ذخیره و فعال‌سازی",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }

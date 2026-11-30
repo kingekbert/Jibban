@@ -131,19 +131,31 @@ fun PreConfirmScreen(
 
     LaunchedEffect(state.isSavedSuccess) {
         if (state.isSavedSuccess) {
-            val hashToMark = state.smsHash.ifBlank {
-                pendingItem?.smsHash ?: ScanSmsDataHolder.selectedItem?.smsHash ?: ""
+            val hashesToMark = buildSet {
+                val primaryHash = state.smsHash.ifBlank {
+                    pendingItem?.smsHash ?: ScanSmsDataHolder.selectedItem?.smsHash ?: ""
+                }
+                if (primaryHash.isNotBlank()) add(primaryHash)
+                state.detectedTransfer?.let { transfer ->
+                    if (transfer.withdrawalItem.smsHash.isNotBlank()) add(transfer.withdrawalItem.smsHash)
+                    if (transfer.depositItem.smsHash.isNotBlank()) add(transfer.depositItem.smsHash)
+                }
             }
-            if (hashToMark.isNotBlank()) {
-                sharedScanViewModel.markSmsSaved(hashToMark)
+            if (hashesToMark.isNotEmpty()) {
+                hashesToMark.forEach { hash ->
+                    sharedScanViewModel.markSmsSaved(hash)
+                }
                 try {
-                    com.example.widget.WidgetDataStore.removeItem(context, hashToMark)
+                    hashesToMark.forEach { hash ->
+                        com.example.widget.WidgetDataStore.removeItem(context, hash)
+                    }
                     com.example.widget.WidgetStatusHelper.updateAllWidgets(context)
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    android.util.Log.w("PreConfirmScreen", "Failed updating widget after SMS save: ${e.javaClass.simpleName}")
                 }
             }
             sharedScanViewModel.clearPendingScanItem()
+            ScanSmsDataHolder.clear()
             onNavigateBack()
         }
     }
@@ -741,9 +753,10 @@ fun PreConfirmScreen(
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    if (!isTransfer && !state.accountIdent.isNullOrBlank()) {
+                                    val accountIdent = state.accountIdent
+                                    if (!isTransfer && !accountIdent.isNullOrBlank()) {
                                         Text(
-                                            text = "حساب: ${state.accountIdent!!.toPersianDigits()}",
+                                            text = "حساب: ${accountIdent.toPersianDigits()}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

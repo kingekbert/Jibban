@@ -102,12 +102,12 @@ fun SettingsScreen(
         uri?.let { destinationUri ->
             coroutineScope.launch(Dispatchers.IO) {
                 try {
-                    val bytes = viewModel.generateEncryptedBackup()
+                    val bytes = viewModel.createEncryptedBackupBytes()
                     val outputStream = context.contentResolver.openOutputStream(destinationUri)
                         ?: throw java.io.IOException("امکان باز کردن مسیر ذخیره‌سازی وجود ندارد")
                     outputStream.use { it.write(bytes) }
                     withContext(Dispatchers.Main) {
-                        snackbarHostState.showSnackbar("فایل پشتیبان امن (.ftb) ذخیره شد")
+                        viewModel.recordBackupCompleted("فایل پشتیبان امن (.ftb) با موفقیت ذخیره شد")
                     }
                 } catch (e: Exception) {
                     withContext(Dispatchers.Main) {
@@ -125,12 +125,12 @@ fun SettingsScreen(
         uri?.let { destinationUri ->
             coroutineScope.launch(Dispatchers.IO) {
                 try {
-                    val jsonContent = viewModel.generatePlainBackupJson()
+                    val jsonContent = viewModel.createPlainBackupJsonRaw()
                     val outputStream = context.contentResolver.openOutputStream(destinationUri)
                         ?: throw java.io.IOException("امکان باز کردن مسیر ذخیره‌سازی وجود ندارد")
                     outputStream.use { it.write(jsonContent.toByteArray(Charsets.UTF_8)) }
                     withContext(Dispatchers.Main) {
-                        snackbarHostState.showSnackbar("فایل پشتیبان JSON در حافظه ذخیره شد")
+                        viewModel.recordBackupCompleted("فایل پشتیبان JSON در حافظه ذخیره شد")
                     }
                 } catch (e: Exception) {
                     withContext(Dispatchers.Main) {
@@ -453,7 +453,7 @@ fun SettingsScreen(
                 showExportOptionsDialog = false
                 coroutineScope.launch {
                     try {
-                        val encrypted = viewModel.generateEncryptedBackup()
+                        val encrypted = withContext(Dispatchers.IO) { viewModel.createEncryptedBackupBytes() }
                         val b64 = com.example.data.backup.BackupCrypto.bytesToBase64(encrypted)
                         val sendIntent = android.content.Intent().apply {
                             action = android.content.Intent.ACTION_SEND
@@ -462,6 +462,7 @@ fun SettingsScreen(
                         }
                         val shareIntent = android.content.Intent.createChooser(sendIntent, "اشتراک‌گذاری بک‌آپ امن (.ftb)")
                         context.startActivity(shareIntent)
+                        viewModel.recordBackupCompleted("نسخه پشتیبان امن (.ftb) آماده اشتراک‌گذاری شد")
                     } catch (e: Exception) {
                         snackbarHostState.showSnackbar("خطا در اشتراک‌گذاری: ${e.message}")
                     }
@@ -491,7 +492,7 @@ fun SettingsScreen(
                 showPlainExportOptionsDialog = false
                 coroutineScope.launch {
                     try {
-                        val json = viewModel.generatePlainBackupJson()
+                        val json = withContext(Dispatchers.IO) { viewModel.createPlainBackupJsonRaw() }
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                         val clip = android.content.ClipData.newPlainText("JeebBan Portable Backup", json).apply {
                             val sensitiveKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -504,7 +505,7 @@ fun SettingsScreen(
                             }
                         }
                         clipboard?.setPrimaryClip(clip)
-                        snackbarHostState.showSnackbar("متن پشتیبان با موفقیت در کلیپ‌بورد کپی شد")
+                        viewModel.recordBackupCompleted("متن پشتیبان با موفقیت در کلیپ‌بورد کپی شد")
                     } catch (e: Exception) {
                         snackbarHostState.showSnackbar("خطا در کپی: ${e.message}")
                     }
@@ -514,7 +515,7 @@ fun SettingsScreen(
                 showPlainExportOptionsDialog = false
                 coroutineScope.launch {
                     try {
-                        val json = viewModel.generatePlainBackupJson()
+                        val json = withContext(Dispatchers.IO) { viewModel.createPlainBackupJsonRaw() }
                         val sendIntent = android.content.Intent().apply {
                             action = android.content.Intent.ACTION_SEND
                             putExtra(android.content.Intent.EXTRA_TEXT, json)
@@ -522,6 +523,7 @@ fun SettingsScreen(
                         }
                         val shareIntent = android.content.Intent.createChooser(sendIntent, "اشتراک‌گذاری نسخه پشتیبان JSON")
                         context.startActivity(shareIntent)
+                        viewModel.recordBackupCompleted("نسخه پشتیبان قابل حمل (JSON) آماده اشتراک‌گذاری شد")
                     } catch (e: Exception) {
                         snackbarHostState.showSnackbar("خطا در اشتراک‌گذاری: ${e.message}")
                     }

@@ -34,31 +34,31 @@ internal fun NavGraphBuilder.addCoreRoutes(
         DashboardScreen(
             viewModel = viewModel,
             onNavigateToAddTransaction = { type ->
-                navController.navigate(Screen.AddTransaction.createRoute(type))
+                navController.navigateSingleTop(Screen.AddTransaction.createRoute(type))
             },
             onNavigateToTransactions = {
-                navController.navigate(Screen.Transactions.route)
+                navController.navigateToBottomTab(Screen.Transactions.route)
             },
             onNavigateToAccounts = {
-                navController.navigate(Screen.Accounts.route)
+                navController.navigateSingleTop(Screen.Accounts.route)
             },
             onNavigateToScanSms = {
-                navController.navigate(Screen.ScanSms.route)
+                navController.navigateSingleTop(Screen.ScanSms.route)
             },
             onNavigateToImportSms = {
-                navController.navigate(Screen.ImportSms.route)
+                navController.navigateSingleTop(Screen.ImportSms.createRoute())
             },
             onNavigateToTransfer = {
-                navController.navigate(Screen.AddTransaction.createRoute("TRANSFER"))
+                navController.navigateSingleTop(Screen.AddTransaction.createRoute("TRANSFER"))
             },
             onNavigateToSettings = {
-                navController.navigate(Screen.Settings.route)
+                navController.navigateSingleTop(Screen.Settings.route)
             },
             onNavigateToAccountDetails = { accountId ->
-                navController.navigate(Screen.AccountDetails.createRoute(accountId))
+                navController.navigateSingleTop(Screen.AccountDetails.createRoute(accountId))
             },
             onNavigateToEditTransaction = { transactionId ->
-                navController.navigate(Screen.EditTransaction.createRoute(transactionId))
+                navController.navigateSingleTop(Screen.EditTransaction.createRoute(transactionId))
             }
         )
     }
@@ -91,7 +91,7 @@ internal fun NavGraphBuilder.addCoreRoutes(
         )
         AddTransactionScreen(
             viewModel = viewModel,
-            onNavigateBack = { navController.popBackStack() }
+            onNavigateBack = { navController.safePopBackStack() }
         )
     }
 
@@ -106,13 +106,13 @@ internal fun NavGraphBuilder.addCoreRoutes(
         TransactionsScreen(
             viewModel = viewModel,
             onNavigateToEditTransaction = { transactionId ->
-                navController.navigate(Screen.EditTransaction.createRoute(transactionId))
+                navController.navigateSingleTop(Screen.EditTransaction.createRoute(transactionId))
             },
             onNavigateToAddTransaction = {
-                navController.navigate(Screen.AddTransaction.createRoute("EXPENSE"))
+                navController.navigateSingleTop(Screen.AddTransaction.createRoute("EXPENSE"))
             },
             onNavigateToScanSms = {
-                navController.navigate(Screen.ScanSms.route)
+                navController.navigateSingleTop(Screen.ScanSms.route)
             },
             onToggleFullscreen = onToggleFullscreen
         )
@@ -138,7 +138,7 @@ internal fun NavGraphBuilder.addCoreRoutes(
         )
         EditTransactionScreen(
             viewModel = viewModel,
-            onNavigateBack = { navController.popBackStack() }
+            onNavigateBack = { navController.safePopBackStack() }
         )
     }
 
@@ -153,14 +153,14 @@ internal fun NavGraphBuilder.addCoreRoutes(
         ReportsScreen(
             viewModel = viewModel,
             onNavigateToAddTransaction = {
-                navController.navigate(Screen.AddTransaction.createRoute("EXPENSE"))
+                navController.navigateSingleTop(Screen.AddTransaction.createRoute("EXPENSE"))
             },
             onNavigateToScanSms = {
-                navController.navigate(Screen.ScanSms.route)
+                navController.navigateSingleTop(Screen.ScanSms.route)
             },
             onToggleFullscreen = onToggleFullscreen,
             onCategoryClick = { categoryId, start, end, accId, typeStr ->
-                navController.navigate(
+                navController.navigateSingleTop(
                     Screen.CategoryDetail.createRoute(
                         categoryId = categoryId,
                         startDate = start,
@@ -205,20 +205,20 @@ internal fun NavGraphBuilder.addCoreRoutes(
         )
         CategoryDetailScreen(
             viewModel = viewModel,
-            onNavigateBack = { navController.popBackStack() }
+            onNavigateBack = { navController.safePopBackStack() }
         )
     }
 
     composable(Screen.More.route) {
         MoreScreen(
-            onNavigateToAccounts = { navController.navigate(Screen.Accounts.route) },
-            onNavigateToCategories = { navController.navigate(Screen.Categories.route) },
-            onNavigateToDebts = { navController.navigate(Screen.Debts.route) },
-            onNavigateToGroupExpenses = { navController.navigate(Screen.GroupExpenses.route) },
-            onNavigateToScanSms = { navController.navigate(Screen.ScanSms.route) },
-            onNavigateToImportSms = { navController.navigate(Screen.ImportSms.route) },
-            onNavigateToPatternLearner = { navController.navigate(Screen.PatternLearner.createRoute()) },
-            onNavigateToSettings = { navController.navigate(Screen.Settings.route) }
+            onNavigateToAccounts = { navController.navigateSingleTop(Screen.Accounts.route) },
+            onNavigateToCategories = { navController.navigateSingleTop(Screen.Categories.route) },
+            onNavigateToDebts = { navController.navigateSingleTop(Screen.Debts.route) },
+            onNavigateToGroupExpenses = { navController.navigateSingleTop(Screen.GroupExpenses.route) },
+            onNavigateToScanSms = { navController.navigateSingleTop(Screen.ScanSms.route) },
+            onNavigateToImportSms = { navController.navigateSingleTop(Screen.ImportSms.createRoute()) },
+            onNavigateToPatternLearner = { navController.navigateSingleTop(Screen.PatternLearner.createRoute()) },
+            onNavigateToSettings = { navController.navigateSingleTop(Screen.Settings.route) }
         )
     }
 }

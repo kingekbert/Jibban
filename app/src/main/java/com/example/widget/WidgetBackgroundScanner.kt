@@ -258,7 +258,7 @@ object WidgetBackgroundScanner {
                 }
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("WidgetBackgroundScanner", "Background widget scan failed: ${e.javaClass.simpleName}")
             Handler(Looper.getMainLooper()).post {
                 Toast.makeText(
                     context,

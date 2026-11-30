@@ -804,7 +804,7 @@ class PreConfirmViewModel(
                     smsHash = hash
                 )
             } catch (e: Exception) {
-                e.printStackTrace()
+                android.util.Log.w("PreConfirmViewModel", "Failed to record balance snapshot: ${e.javaClass.simpleName}")
             }
         }
     }

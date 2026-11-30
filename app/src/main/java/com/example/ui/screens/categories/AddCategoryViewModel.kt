@@ -6,11 +6,13 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.entity.CategoryEntity
 import com.example.data.local.entity.CategoryType
 import com.example.data.repository.CategoryRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class AddCategoryUiState(
     val categoryId: Long? = null,
@@ -41,6 +43,7 @@ class AddCategoryViewModel(
     )
     val uiState: StateFlow<AddCategoryUiState> = _uiState.asStateFlow()
     private var loadedCategory: CategoryEntity? = null
+    private val isActionGuard = AtomicBoolean(false)
 
     init {
         if (editCategoryId != null && editCategoryId > 0) {
@@ -89,55 +92,82 @@ class AddCategoryViewModel(
 
     fun saveCategory() {
         val state = _uiState.value
+        if (state.isLoading || state.isSuccess) return
         if (state.name.isBlank()) {
             _uiState.value = state.copy(errorMessage = "نام دسته‌بندی نمی‌تواند خالی باشد")
             return
         }
+        if (!isActionGuard.compareAndSet(false, true)) return
 
         viewModelScope.launch {
             _uiState.value = state.copy(isLoading = true, errorMessage = null)
+            try {
+                val existing = loadedCategory
+                val category = if (existing != null && state.isEditing) {
+                    existing.copy(
+                        name = state.name.trim(),
+                        type = state.type,
+                        color = state.color,
+                        icon = state.icon,
+                        monthlyBudget = if (state.type != CategoryType.INCOME) state.monthlyBudget.coerceAtLeast(0L) else 0L
+                    )
+                } else {
+                    val existingAll = categoryRepository.allCategories.firstOrNull().orEmpty()
+                    val nextSortOrder = (existingAll.maxOfOrNull { it.sortOrder } ?: -1) + 1
+                    CategoryEntity(
+                        id = state.categoryId ?: 0L,
+                        name = state.name.trim(),
+                        type = state.type,
+                        color = state.color,
+                        icon = state.icon,
+                        isDefault = state.isDefault,
+                        monthlyBudget = if (state.type != CategoryType.INCOME) state.monthlyBudget.coerceAtLeast(0L) else 0L,
+                        sortOrder = nextSortOrder,
+                        createdAt = System.currentTimeMillis()
+                    )
+                }
 
-            val existing = loadedCategory
-            val category = if (existing != null && state.isEditing) {
-                existing.copy(
-                    name = state.name.trim(),
-                    type = state.type,
-                    color = state.color,
-                    icon = state.icon,
-                    monthlyBudget = if (state.type != CategoryType.INCOME) state.monthlyBudget.coerceAtLeast(0L) else 0L
+                if (state.isEditing && state.categoryId != null) {
+                    categoryRepository.updateCategory(category)
+                } else {
+                    categoryRepository.insertCategory(category)
+                }
+
+                _uiState.value = _uiState.value.copy(isLoading = false, isSuccess = true)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    errorMessage = e.message ?: "خطا در ذخیره دسته‌بندی"
                 )
-            } else {
-                val existingAll = categoryRepository.allCategories.firstOrNull().orEmpty()
-                val nextSortOrder = (existingAll.maxOfOrNull { it.sortOrder } ?: -1) + 1
-                CategoryEntity(
-                    id = state.categoryId ?: 0L,
-                    name = state.name.trim(),
-                    type = state.type,
-                    color = state.color,
-                    icon = state.icon,
-                    isDefault = state.isDefault,
-                    monthlyBudget = if (state.type != CategoryType.INCOME) state.monthlyBudget.coerceAtLeast(0L) else 0L,
-                    sortOrder = nextSortOrder,
-                    createdAt = System.currentTimeMillis()
-                )
+            } finally {
+                isActionGuard.set(false)
             }
-
-            if (state.isEditing && state.categoryId != null) {
-                categoryRepository.updateCategory(category)
-            } else {
-                categoryRepository.insertCategory(category)
-            }
-
-            _uiState.value = _uiState.value.copy(isLoading = false, isSuccess = true)
         }
     }
 
     fun deleteCategory() {
+        val state = _uiState.value
+        if (state.isLoading || state.isSuccess) return
         val existing = loadedCategory ?: return
+        if (!isActionGuard.compareAndSet(false, true)) return
+
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true)
-            categoryRepository.deleteCategory(existing)
-            _uiState.value = _uiState.value.copy(isLoading = false, isSuccess = true)
+            _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null)
+            try {
+                categoryRepository.deleteCategory(existing)
+                _uiState.value = _uiState.value.copy(isLoading = false, isSuccess = true)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    errorMessage = e.message ?: "خطا در حذف دسته‌بندی"
+                )
+            } finally {
+                isActionGuard.set(false)
+            }
         }
     }
 

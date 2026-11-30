@@ -168,7 +168,7 @@ class VoiceSpeechManager(private val context: Context) {
 
     private fun scheduleTimeout() {
         cancelTimeout()
-        readyTimeoutRunnable = Runnable {
+        val runnable = Runnable {
             if (_state.value is VoiceRecognitionState.Initializing || _state.value is VoiceRecognitionState.Idle) {
                 Log.w(TAG, "Watchdog timeout reached ($READY_TIMEOUT_MS ms) without onReadyForSpeech")
                 _state.value = VoiceRecognitionState.Error(
@@ -177,7 +177,8 @@ class VoiceSpeechManager(private val context: Context) {
                 destroy()
             }
         }
-        mainHandler.postDelayed(readyTimeoutRunnable!!, READY_TIMEOUT_MS)
+        readyTimeoutRunnable = runnable
+        mainHandler.postDelayed(runnable, READY_TIMEOUT_MS)
     }
 
     private fun cancelTimeout() {

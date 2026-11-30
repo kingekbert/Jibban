@@ -27,10 +27,16 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
-    private val navigateToWidgetScanState = mutableStateOf(false)
-    private val navigateToScanSmsState = mutableStateOf(false)
-    private val navigateToRouteState = mutableStateOf<String?>(null)
-    private val sharedSmsTextState = mutableStateOf<String?>(null)
+    data class PendingNavigationCommand(
+        val eventId: Long,
+        val navigateToWidgetScan: Boolean = false,
+        val navigateToScanSms: Boolean = false,
+        val navigateToRoute: String? = null,
+        val sharedSmsText: String? = null
+    )
+
+    private var nextCommandId = 1L
+    private val pendingCommandState = mutableStateOf<PendingNavigationCommand?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,11 +94,13 @@ class MainActivity : FragmentActivity() {
                         ) {
                             NavGraph(
                                 app = app,
-                                initialSharedSmsText = sharedSmsTextState.value,
-                                navigateToScanSms = navigateToScanSmsState.value,
-                                navigateToWidgetScan = navigateToWidgetScanState.value,
-                                navigateToRoute = navigateToRouteState.value,
-                                onRouteNavigated = { navigateToRouteState.value = null },
+                                isAppLocked = isLocked,
+                                pendingNavigationCommand = pendingCommandState.value,
+                                onNavigationCommandConsumed = { consumedId ->
+                                    if (pendingCommandState.value?.eventId == consumedId) {
+                                        pendingCommandState.value = null
+                                    }
+                                },
                                 onThemeChanged = { newMode ->
                                     themeModeState.value = newMode
                                     com.example.widget.WidgetStatusHelper.updateAllWidgets(this@MainActivity)
@@ -143,22 +151,15 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleIncomingIntent(intent: android.content.Intent?) {
-        val rawTarget = intent?.getStringExtra("navigate_to")?.trim()
-        val target = rawTarget?.takeIf { it in ALLOWED_NAVIGATE_TARGETS }
-        val autoScan = intent?.getBooleanExtra("extra_auto_scan", false) == true ||
-            target == "widget_scan"
-        val scanSms = target == "scan_sms"
-        val deepRoute = when (target) {
-            "cheques" -> "cheques"
-            "recurring" -> "recurring"
-            else -> null
+        val command = parseIncomingIntent(intent, nextCommandId)
+        if (command != null) {
+            nextCommandId++
+            pendingCommandState.value = command
+            // Clear handled one-shot extras so Activity recreation (e.g. rotation) does not re-trigger navigation
+            intent?.removeExtra("navigate_to")
+            intent?.removeExtra("extra_auto_scan")
+            intent?.removeExtra("shared_sms_text")
         }
-        val sharedText = sanitizeIncomingSharedText(intent?.getStringExtra("shared_sms_text"))
-
-        navigateToWidgetScanState.value = autoScan
-        navigateToScanSmsState.value = scanSms
-        navigateToRouteState.value = deepRoute
-        sharedSmsTextState.value = sharedText
     }
 
     companion object {
@@ -169,6 +170,35 @@ class MainActivity : FragmentActivity() {
             "widget_scan",
             "import_sms"
         )
+
+        internal fun parseIncomingIntent(
+            intent: android.content.Intent?,
+            eventId: Long
+        ): PendingNavigationCommand? {
+            if (intent == null) return null
+            val rawTarget = intent.getStringExtra("navigate_to")?.trim()
+            val target = rawTarget?.takeIf { it in ALLOWED_NAVIGATE_TARGETS }
+            val autoScan = intent.getBooleanExtra("extra_auto_scan", false) ||
+                target == "widget_scan"
+            val scanSms = target == "scan_sms"
+            val deepRoute = when (target) {
+                "cheques" -> "cheques"
+                "recurring" -> "recurring"
+                "import_sms" -> "import_sms"
+                else -> null
+            }
+            val sharedText = sanitizeIncomingSharedText(intent.getStringExtra("shared_sms_text"))
+            if (!autoScan && !scanSms && deepRoute == null && sharedText == null) {
+                return null
+            }
+            return PendingNavigationCommand(
+                eventId = eventId,
+                navigateToWidgetScan = autoScan,
+                navigateToScanSms = scanSms,
+                navigateToRoute = deepRoute,
+                sharedSmsText = sharedText
+            )
+        }
 
         internal fun sanitizeIncomingSharedText(raw: String?): String? {
             if (raw.isNullOrBlank()) return null

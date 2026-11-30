@@ -20,6 +20,7 @@ data class AddSavingsGoalUiState(
     val selectedColor: Int = -16738680, // #00897B
     val note: String = "",
     val isEditing: Boolean = false,
+    val isSaving: Boolean = false,
     val isSaved: Boolean = false,
     val errorMessage: String? = null
 )
@@ -64,6 +65,7 @@ class AddSavingsGoalViewModel(
 
     fun save() {
         val state = _uiState.value
+        if (state.isSaving || state.isSaved) return
         if (state.title.isBlank()) {
             _uiState.update { it.copy(errorMessage = "لطفاً عنوان هدف را وارد کنید") }
             return
@@ -78,6 +80,7 @@ class AddSavingsGoalViewModel(
         }
         if (!isSaving.compareAndSet(false, true)) return
 
+        _uiState.update { it.copy(isSaving = true, errorMessage = null) }
         viewModelScope.launch {
             try {
                 val currentExisting = existingGoal
@@ -102,11 +105,11 @@ class AddSavingsGoalViewModel(
                     )
                     savingsGoalRepository.insertGoal(goal, state.initialAmount)
                 }
-                _uiState.update { it.copy(isSaved = true) }
+                _uiState.update { it.copy(isSaving = false, isSaved = true) }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(errorMessage = e.message ?: "خطا در ذخیره هدف پس‌انداز") }
+                _uiState.update { it.copy(isSaving = false, errorMessage = e.message ?: "خطا در ذخیره هدف پس‌انداز") }
             } finally {
                 isSaving.set(false)
             }

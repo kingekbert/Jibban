@@ -105,15 +105,9 @@ fun ImportSmsScreen(
     var showAllCategories by remember { mutableStateOf(false) }
 
     LaunchedEffect(initialText) {
-        val raw = if (!initialText.isNullOrBlank() && initialText != "{initialText}") {
-            try {
-                java.net.URLDecoder.decode(initialText, "UTF-8")
-            } catch (_: Exception) {
-                initialText
-            }
-        } else {
-            SharedSmsHolder.sharedText
-        }
+        val raw = initialText
+            ?.takeIf { it.isNotBlank() && it != "{initialText}" }
+            ?: SharedSmsHolder.sharedText
 
         if (!raw.isNullOrBlank()) {
             viewModel.setInitialSmsText(raw, autoParse = true)

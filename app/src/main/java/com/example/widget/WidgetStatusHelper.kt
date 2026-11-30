@@ -45,7 +45,7 @@ object WidgetStatusHelper {
             val value = if (inProgress) System.currentTimeMillis() else 0L
             prefs.edit().putLong(KEY_SCAN_IN_PROGRESS_AT, value).commit()
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("WidgetStatusHelper", "Failed setting scan state: ${e.javaClass.simpleName}")
         }
     }
 
@@ -81,7 +81,7 @@ object WidgetStatusHelper {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit().putInt(KEY_CURRENT_TX_INDEX, maxOf(0, index)).apply()
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("WidgetStatusHelper", "Failed setting widget index: ${e.javaClass.simpleName}")
         }
     }
 
@@ -111,7 +111,7 @@ object WidgetStatusHelper {
                 .putInt(KEY_LAST_NEW_COUNT, newSmsCount)
                 .apply()
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("WidgetStatusHelper", "Failed saving scan result: ${e.javaClass.simpleName}")
         }
     }
 
@@ -125,7 +125,7 @@ object WidgetStatusHelper {
                 .putInt(KEY_LAST_NEW_COUNT, maxOf(0, newSmsCount))
                 .apply()
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("WidgetStatusHelper", "Failed updating SMS count: ${e.javaClass.simpleName}")
         }
     }
 
@@ -244,7 +244,7 @@ object WidgetStatusHelper {
                 }
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("WidgetStatusHelper", "Failed setting temporary widget status: ${e.javaClass.simpleName}")
         }
     }
 
@@ -257,7 +257,7 @@ object WidgetStatusHelper {
                 updateWidgets(context, appWidgetManager, appWidgetIds)
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("WidgetStatusHelper", "Failed updating widgets: ${e.javaClass.simpleName}")
         }
     }
 

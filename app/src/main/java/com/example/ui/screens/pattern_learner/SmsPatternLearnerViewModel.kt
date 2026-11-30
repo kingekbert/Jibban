@@ -14,12 +14,14 @@ import com.example.util.PatternExtractor
 import com.example.util.PatternMatcher
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class SmsPatternLearnerUiState(
     val accounts: List<AccountEntity> = emptyList(),
@@ -77,6 +79,7 @@ class SmsPatternLearnerViewModel(
     val uiState: StateFlow<SmsPatternLearnerUiState> = _uiState.asStateFlow()
 
     private val gson = Gson()
+    private val isSavingGuard = AtomicBoolean(false)
 
     init {
         if (initialPatternId != null && initialPatternId > 0L) {
@@ -317,6 +320,7 @@ class SmsPatternLearnerViewModel(
 
     fun savePattern() {
         val state = _uiState.value
+        if (state.isLoading) return
         if (state.sampleSms.isBlank()) {
             _uiState.update { it.copy(errorMessage = "متن پیامک نمونه نباید خالی باشد.") }
             return
@@ -333,6 +337,8 @@ class SmsPatternLearnerViewModel(
             return
         }
 
+        if (!isSavingGuard.compareAndSet(false, true)) return
+
         val jsonFields = gson.toJson(state.extractedFields)
         val entity = SmsPatternEntity(
             id = state.editingPatternId ?: 0L,
@@ -343,6 +349,7 @@ class SmsPatternLearnerViewModel(
             isActive = true
         )
 
+        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
         viewModelScope.launch {
             try {
                 if (state.editingPatternId != null) {
@@ -352,29 +359,58 @@ class SmsPatternLearnerViewModel(
                 }
                 _uiState.update {
                     it.copy(
+                        isLoading = false,
                         isSuccess = true,
                         editingPatternId = null,
                         errorMessage = null
                     )
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
-                _uiState.update { it.copy(errorMessage = "خطا در ذخیره الگو: ${e.localizedMessage}") }
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "خطا در ذخیره الگو: ${e.localizedMessage ?: "خطای نامشخص"}"
+                    )
+                }
+            } finally {
+                isSavingGuard.set(false)
             }
         }
     }
 
     fun deletePattern(id: Long) {
         viewModelScope.launch {
-            smsPatternRepository.deleteById(id)
-            if (_uiState.value.editingPatternId == id) {
-                cancelEdit()
+            try {
+                smsPatternRepository.deleteById(id)
+                if (_uiState.value.editingPatternId == id) {
+                    cancelEdit()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(errorMessage = "خطا در حذف الگو: ${e.localizedMessage ?: "خطای نامشخص"}")
+                }
             }
         }
     }
 
     fun restorePattern(pattern: SmsPatternEntity) {
+        if (!isSavingGuard.compareAndSet(false, true)) return
         viewModelScope.launch {
-            smsPatternRepository.insertPattern(pattern.copy(id = 0L))
+            try {
+                smsPatternRepository.insertPattern(pattern.copy(id = 0L))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(errorMessage = "خطا در بازگردانی الگو: ${e.localizedMessage ?: "خطای نامشخص"}")
+                }
+            } finally {
+                isSavingGuard.set(false)
+            }
         }
     }
 

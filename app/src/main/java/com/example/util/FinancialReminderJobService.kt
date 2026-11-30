@@ -74,36 +74,48 @@ object FinancialReminderChecker {
                 db.chequeDao().getDueBefore(cutoff).first()
             }.getOrDefault(emptyList())
 
-            val freshCheques = dueCheques.filter { cheque ->
-                val key = "cheque_${cheque.id}_${cheque.dueDate}"
-                key !in alreadyNotified
-            }
-            if (freshCheques.isNotEmpty() &&
-                ReminderNotificationHelper.showChequeReminders(appContext, freshCheques)
-            ) {
-                freshCheques.forEach { alreadyNotified.add("cheque_${it.id}_${it.dueDate}") }
-                keysUpdated = true
+            if (dueCheques.isEmpty()) {
+                ReminderNotificationHelper.cancelChequeReminders(appContext)
+            } else {
+                val freshCheques = dueCheques.filter { cheque ->
+                    val key = "cheque_${cheque.id}_${cheque.dueDate}"
+                    key !in alreadyNotified
+                }
+                if (freshCheques.isNotEmpty() &&
+                    ReminderNotificationHelper.showChequeReminders(appContext, freshCheques)
+                ) {
+                    freshCheques.forEach { alreadyNotified.add("cheque_${it.id}_${it.dueDate}") }
+                    keysUpdated = true
+                }
             }
 
             val dueRecurring = runCatching {
                 db.recurringDao().getDueBefore(cutoff).first()
             }.getOrDefault(emptyList())
 
-            val freshRecurring = dueRecurring.filter { item ->
+            val activeDueRecurring = dueRecurring.filter { item ->
                 val rec = item.recurring
                 val isCompletedInstallment = rec.isInstallment &&
                     rec.totalInstallments != null &&
                     rec.paidInstallments >= rec.totalInstallments
-                val key = "recurring_${rec.id}_${rec.nextDueDate}"
-                rec.isActive && !isCompletedInstallment && key !in alreadyNotified
+                rec.isActive && !isCompletedInstallment
             }
-            if (freshRecurring.isNotEmpty() &&
-                ReminderNotificationHelper.showRecurringReminders(appContext, freshRecurring)
-            ) {
-                freshRecurring.forEach {
-                    alreadyNotified.add("recurring_${it.recurring.id}_${it.recurring.nextDueDate}")
+            if (activeDueRecurring.isEmpty()) {
+                ReminderNotificationHelper.cancelRecurringReminders(appContext)
+            } else {
+                val freshRecurring = activeDueRecurring.filter { item ->
+                    val rec = item.recurring
+                    val key = "recurring_${rec.id}_${rec.nextDueDate}"
+                    key !in alreadyNotified
                 }
-                keysUpdated = true
+                if (freshRecurring.isNotEmpty() &&
+                    ReminderNotificationHelper.showRecurringReminders(appContext, freshRecurring)
+                ) {
+                    freshRecurring.forEach {
+                        alreadyNotified.add("recurring_${it.recurring.id}_${it.recurring.nextDueDate}")
+                    }
+                    keysUpdated = true
+                }
             }
 
             if (keysUpdated) {
@@ -119,9 +131,18 @@ object FinancialReminderScheduler {
     const val JOB_ID = 7302
     private const val INTERVAL_MS = 12L * 60L * 60L * 1000L
 
-    fun schedule(context: Context) {
+    fun schedule(context: Context, forceReschedule: Boolean = false) {
         val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
         val componentName = ComponentName(context, FinancialReminderJobService::class.java)
+        if (!forceReschedule) {
+            val existing = runCatching { scheduler.getPendingJob(JOB_ID) }.getOrNull()
+            if (existing != null &&
+                existing.service == componentName &&
+                existing.intervalMillis == INTERVAL_MS
+            ) {
+                return
+            }
+        }
         val jobInfo = JobInfo.Builder(JOB_ID, componentName)
             .setPeriodic(INTERVAL_MS)
             .setPersisted(true)
@@ -140,11 +161,11 @@ object FinancialReminderScheduler {
         }
     }
 
-    fun syncSchedule(context: Context) {
+    fun syncSchedule(context: Context, forceReschedule: Boolean = false) {
         val appContext = context.applicationContext
         val prefs = Preferences(appContext)
         if (prefs.isFinancialRemindersEnabled) {
-            schedule(appContext)
+            schedule(appContext, forceReschedule = forceReschedule)
         } else {
             cancel(appContext)
         }

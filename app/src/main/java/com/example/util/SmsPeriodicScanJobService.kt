@@ -27,11 +27,14 @@ class SmsPeriodicScanJobService : JobService() {
                     context = appContext,
                     days = 3
                 )
-                if (unregistered.isNotEmpty()) {
+                if (unregistered.isEmpty()) {
+                    SmsScanNotificationHelper.cancelNotification(appContext)
+                } else {
                     val alreadyNotified = prefs.notifiedSmsHashes
                     val freshItems = unregistered.filter { it.smsHash !in alreadyNotified }
-                    if (freshItems.isNotEmpty()) {
+                    if (freshItems.isNotEmpty() &&
                         SmsScanNotificationHelper.showNewTransactionsNotification(appContext, freshItems)
+                    ) {
                         prefs.notifiedSmsHashes = alreadyNotified + freshItems.map { it.smsHash }
                     }
                 }

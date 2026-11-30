@@ -109,22 +109,36 @@ object SmsScanNotificationHelper {
             .build()
     }
 
-    fun showNewTransactionsNotification(context: Context, newItems: List<ScannedSmsItem>) {
-        if (newItems.isEmpty()) return
+    fun showNewTransactionsNotification(context: Context, newItems: List<ScannedSmsItem>): Boolean {
+        if (newItems.isEmpty()) return false
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) return
+            if (!granted) return false
         }
+
+        val manager = NotificationManagerCompat.from(context)
+        if (!manager.areNotificationsEnabled()) return false
 
         ensureChannel(context)
         val notification = buildNewTransactionsNotification(context, newItems)
 
+        return try {
+            manager.notify(NOTIFICATION_ID, notification)
+            true
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun cancelNotification(context: Context) {
         runCatching {
-            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+            NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
         }
     }
 }

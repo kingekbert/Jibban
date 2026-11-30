@@ -437,6 +437,7 @@ fun SmsPatternLearnerScreen(
                         }
                         Button(
                             onClick = { viewModel.savePattern() },
+                            enabled = !state.isLoading,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(50.dp)
@@ -444,12 +445,20 @@ fun SmsPatternLearnerScreen(
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                         ) {
-                            Icon(imageVector = Icons.Default.Check, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = if (state.editingPatternId != null) "به‌روزرسانی الگوی هوشمند" else "تأیید و ذخیره الگو",
-                                fontWeight = FontWeight.Bold
-                            )
+                            if (state.isLoading) {
+                                androidx.compose.material3.CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(imageVector = Icons.Default.Check, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (state.editingPatternId != null) "به‌روزرسانی الگوی هوشمند" else "تأیید و ذخیره الگو",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
@@ -576,8 +585,9 @@ fun SmsPatternLearnerScreen(
                                 }
 
                                 items(state.availableBankFilters, key = { "bank_$it" }) { bank ->
-                                    val isBankSelected = state.selectedBankFilter != null &&
-                                        SmsPatternLearnerViewModel.normalizeSearchText(state.selectedBankFilter!!) ==
+                                    val activeBankFilter = state.selectedBankFilter
+                                    val isBankSelected = activeBankFilter != null &&
+                                        SmsPatternLearnerViewModel.normalizeSearchText(activeBankFilter) ==
                                         SmsPatternLearnerViewModel.normalizeSearchText(bank)
                                     FilterChip(
                                         selected = isBankSelected,

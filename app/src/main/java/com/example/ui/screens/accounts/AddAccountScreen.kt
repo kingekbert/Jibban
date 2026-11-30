@@ -856,9 +856,10 @@ fun AddAccountScreen(
                                         }
                                     }
 
-                                    if (state.isEditing && state.accountId != null && onNavigateToPatternLearner != null) {
+                                    val editingAccountId = state.accountId
+                                    if (state.isEditing && editingAccountId != null && onNavigateToPatternLearner != null) {
                                         OutlinedButton(
-                                            onClick = { onNavigateToPatternLearner(state.accountId!!) },
+                                            onClick = { onNavigateToPatternLearner(editingAccountId) },
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .testTag("account_manage_patterns_button"),

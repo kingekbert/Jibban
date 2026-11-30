@@ -158,7 +158,14 @@ class DebtsViewModel(
         val form = _formState.value
         val name = form.personName.trim()
         val amt = form.amount
-        if (name.isBlank() || amt <= 0L) return
+        if (name.isBlank()) {
+            _userMessage.value = "لطفاً نام شخص را وارد کنید"
+            return
+        }
+        if (amt <= 0L) {
+            _userMessage.value = "مبلغ باید بیشتر از صفر باشد"
+            return
+        }
         if (!isActionGuard.compareAndSet(false, true)) return
 
         viewModelScope.launch {

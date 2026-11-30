@@ -36,18 +36,18 @@ internal fun NavGraphBuilder.addManagementRoutes(
         )
         AccountsScreen(
             viewModel = accountsViewModel,
-            onNavigateBack = { navController.popBackStack() },
+            onNavigateBack = { navController.safePopBackStack() },
             onNavigateToAddAccount = {
-                navController.navigate(Screen.AddAccount.createRoute(null))
+                navController.navigateSingleTop(Screen.AddAccount.createRoute(null))
             },
             onNavigateToEditAccount = { accountId ->
-                navController.navigate(Screen.AddAccount.createRoute(accountId))
+                navController.navigateSingleTop(Screen.AddAccount.createRoute(accountId))
             },
             onNavigateToAccountDetails = { accountId ->
-                navController.navigate(Screen.AccountDetails.createRoute(accountId))
+                navController.navigateSingleTop(Screen.AccountDetails.createRoute(accountId))
             },
             onNavigateToPatternLearner = { accountId ->
-                navController.navigate(Screen.PatternLearner.createRoute(accountId))
+                navController.navigateSingleTop(Screen.PatternLearner.createRoute(accountId))
             }
         )
     }
@@ -72,9 +72,9 @@ internal fun NavGraphBuilder.addManagementRoutes(
         )
         AddAccountScreen(
             viewModel = viewModel,
-            onNavigateBack = { navController.popBackStack() },
+            onNavigateBack = { navController.safePopBackStack() },
             onNavigateToPatternLearner = { accId ->
-                navController.navigate(Screen.PatternLearner.createRoute(accId))
+                navController.navigateSingleTop(Screen.PatternLearner.createRoute(accId))
             }
         )
     }
@@ -99,21 +99,21 @@ internal fun NavGraphBuilder.addManagementRoutes(
         )
         AccountDetailScreen(
             viewModel = viewModel,
-            onNavigateBack = { navController.popBackStack() },
+            onNavigateBack = { navController.safePopBackStack() },
             onNavigateToEditAccount = { accId ->
-                navController.navigate(Screen.AddAccount.createRoute(accId))
+                navController.navigateSingleTop(Screen.AddAccount.createRoute(accId))
             },
             onNavigateToEditPattern = { accId, patId ->
-                navController.navigate(Screen.PatternLearner.createRoute(accountId = accId, patternId = patId))
+                navController.navigateSingleTop(Screen.PatternLearner.createRoute(accountId = accId, patternId = patId))
             },
             onNavigateToAddPattern = { accId ->
-                navController.navigate(Screen.PatternLearner.createRoute(accountId = accId))
+                navController.navigateSingleTop(Screen.PatternLearner.createRoute(accountId = accId))
             },
             onNavigateToReconciliation = { accId ->
-                navController.navigate(Screen.Reconciliation.createRoute(accId))
+                navController.navigateSingleTop(Screen.Reconciliation.createRoute(accId))
             },
             onNavigateToEditTransaction = { transactionId ->
-                navController.navigate(Screen.EditTransaction.createRoute(transactionId))
+                navController.navigateSingleTop(Screen.EditTransaction.createRoute(transactionId))
             }
         )
     }
@@ -138,9 +138,9 @@ internal fun NavGraphBuilder.addManagementRoutes(
         )
         ReconciliationScreen(
             viewModel = viewModel,
-            onNavigateBack = { navController.popBackStack() },
+            onNavigateBack = { navController.safePopBackStack() },
             onNavigateToScanSms = {
-                navController.navigate(Screen.ScanSms.route)
+                navController.navigateSingleTop(Screen.ScanSms.route)
             }
         )
     }
@@ -151,12 +151,12 @@ internal fun NavGraphBuilder.addManagementRoutes(
         )
         CategoriesScreen(
             viewModel = viewModel,
-            onNavigateBack = { navController.popBackStack() },
+            onNavigateBack = { navController.safePopBackStack() },
             onNavigateToAddCategory = { type: String ->
-                navController.navigate(Screen.AddCategory.createRoute(null, type))
+                navController.navigateSingleTop(Screen.AddCategory.createRoute(null, type))
             },
             onNavigateToEditCategory = { categoryId: Long, type: String ->
-                navController.navigate(Screen.AddCategory.createRoute(categoryId, type))
+                navController.navigateSingleTop(Screen.AddCategory.createRoute(categoryId, type))
             }
         )
     }
@@ -182,7 +182,7 @@ internal fun NavGraphBuilder.addManagementRoutes(
         )
         AddCategoryScreen(
             viewModel = viewModel,
-            onNavigateBack = { navController.popBackStack() }
+            onNavigateBack = { navController.safePopBackStack() }
         )
     }
 
@@ -204,12 +204,12 @@ internal fun NavGraphBuilder.addManagementRoutes(
         )
         SettingsScreen(
             viewModel = viewModel,
-            onNavigateBack = { navController.popBackStack() },
+            onNavigateBack = { navController.safePopBackStack() },
             onNavigateToScanSms = {
-                navController.navigate(Screen.ScanSms.route)
+                navController.navigateSingleTop(Screen.ScanSms.route)
             },
             onNavigateToPatternLearner = { accountId ->
-                navController.navigate(Screen.PatternLearner.createRoute(accountId))
+                navController.navigateSingleTop(Screen.PatternLearner.createRoute(accountId))
             }
         )
     }

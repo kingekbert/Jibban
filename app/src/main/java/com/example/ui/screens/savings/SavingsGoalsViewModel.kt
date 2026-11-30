@@ -101,6 +101,7 @@ class SavingsGoalsViewModel(
     }
 
     fun delete(goal: SavingsGoalEntity) {
+        if (!isProcessingAction.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
                 savingsGoalRepository.delete(goal)
@@ -108,11 +109,14 @@ class SavingsGoalsViewModel(
                 throw e
             } catch (e: Exception) {
                 _successMessage.value = e.message ?: "خطا در حذف هدف پس‌انداز"
+            } finally {
+                isProcessingAction.set(false)
             }
         }
     }
 
     fun restore(item: SavingsGoalWithDetails) {
+        if (!isProcessingAction.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
                 savingsGoalRepository.restoreGoalWithEntries(item.goal, item.entries)
@@ -121,6 +125,8 @@ class SavingsGoalsViewModel(
                 throw e
             } catch (e: Exception) {
                 _successMessage.value = e.message ?: "خطا در بازگردانی هدف پس‌انداز"
+            } finally {
+                isProcessingAction.set(false)
             }
         }
     }

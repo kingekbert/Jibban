@@ -276,6 +276,7 @@ class ImportSmsViewModel(
 
     fun saveTransaction() {
         val currentState = _uiState.value
+        if (currentState.isSaving || currentState.isSavedSuccess) return
         if (currentState.transactionType == TransactionType.TRANSFER) {
             _uiState.update { it.copy(errorMessage = "ثبت انتقال بین حساب‌ها از این صفحه پشتیبانی نمی‌شود") }
             return
@@ -349,6 +350,7 @@ class ImportSmsViewModel(
 
                 val res = addTransactionUseCase(transaction, alternateSmsHashes = alternateHashes)
                 if (res.isSuccess) {
+                    SharedSmsHolder.sharedSender = null
                     _uiState.update { it.copy(isSaving = false, isSavedSuccess = true) }
                 } else {
                     _uiState.update {

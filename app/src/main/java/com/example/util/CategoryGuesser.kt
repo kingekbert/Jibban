@@ -16,7 +16,7 @@ object CategoryGuesser {
             val key = if (type == TransactionType.INCOME) KEY_LAST_INCOME_CAT else KEY_LAST_EXPENSE_CAT
             prefs.edit().putLong(key, categoryId).apply()
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("CategoryGuesser", "Failed to save last used category: ${e.javaClass.simpleName}")
         }
     }
 

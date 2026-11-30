@@ -194,10 +194,12 @@ fun FilterBottomSheet(
                     )
                 }
 
-                if (tempPeriod == DateFilterPeriod.CUSTOM && tempCustomStart != null && tempCustomEnd != null) {
+                val customStart = tempCustomStart
+                val customEnd = tempCustomEnd
+                if (tempPeriod == DateFilterPeriod.CUSTOM && customStart != null && customEnd != null) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "از ${DateFormatter.formatShort(tempCustomStart!!)} تا ${DateFormatter.formatShort(tempCustomEnd!!)}",
+                        text = "از ${DateFormatter.formatShort(customStart)} تا ${DateFormatter.formatShort(customEnd)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Medium

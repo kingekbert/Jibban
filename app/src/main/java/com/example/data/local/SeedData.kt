@@ -177,7 +177,7 @@ object SeedData {
                 )
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("SeedData", "Failed to ensure debt categories: ${e.javaClass.simpleName}")
         }
     }
 }

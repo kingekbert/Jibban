@@ -81,8 +81,12 @@ class SettingsViewModel(
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
     fun setPeriodicSmsScanEnabled(context: android.content.Context, enabled: Boolean) {
+        val appContext = context.applicationContext
         settingsRepository.isPeriodicSmsScanEnabled = enabled
-        com.example.util.SmsScanScheduler.syncSchedule(context.applicationContext)
+        com.example.util.SmsScanScheduler.syncSchedule(appContext, forceReschedule = enabled)
+        if (!enabled) {
+            com.example.util.SmsScanNotificationHelper.cancelNotification(appContext)
+        }
         _uiState.update {
             it.copy(
                 isPeriodicSmsScanEnabled = enabled,
@@ -100,7 +104,7 @@ class SettingsViewModel(
         val clamped = hours.coerceIn(1, 24)
         settingsRepository.periodicSmsScanIntervalHours = clamped
         if (settingsRepository.isPeriodicSmsScanEnabled) {
-            com.example.util.SmsScanScheduler.syncSchedule(context.applicationContext)
+            com.example.util.SmsScanScheduler.syncSchedule(context.applicationContext, forceReschedule = true)
         }
         _uiState.update {
             it.copy(
@@ -112,8 +116,12 @@ class SettingsViewModel(
     }
 
     fun setFinancialRemindersEnabled(context: android.content.Context, enabled: Boolean) {
+        val appContext = context.applicationContext
         settingsRepository.isFinancialRemindersEnabled = enabled
-        com.example.util.FinancialReminderScheduler.syncSchedule(context.applicationContext)
+        com.example.util.FinancialReminderScheduler.syncSchedule(appContext, forceReschedule = enabled)
+        if (!enabled) {
+            com.example.util.ReminderNotificationHelper.cancelAll(appContext)
+        }
         _uiState.update {
             it.copy(
                 isFinancialRemindersEnabled = enabled,
@@ -128,7 +136,7 @@ class SettingsViewModel(
         if (enabled) {
             viewModelScope.launch {
                 runCatching {
-                    com.example.util.FinancialReminderChecker.checkAndNotify(context.applicationContext)
+                    com.example.util.FinancialReminderChecker.checkAndNotify(appContext)
                 }
             }
         }
@@ -210,34 +218,37 @@ class SettingsViewModel(
         return generatePlainBackupJson()
     }
 
-    suspend fun generateEncryptedBackup(): ByteArray {
+    suspend fun createEncryptedBackupBytes(): ByteArray {
         val json = backupManager.createBackupJson()
-        val encrypted = com.example.data.backup.BackupCrypto.encryptBackup(json)
+        return com.example.data.backup.BackupCrypto.encryptBackup(json)
+    }
+
+    suspend fun createPlainBackupJsonRaw(): String {
+        return backupManager.createBackupJson()
+    }
+
+    fun recordBackupCompleted(message: String) {
         val now = System.currentTimeMillis()
         settingsRepository.lastBackupTime = now
         _uiState.update {
             it.copy(
                 lastBackupTime = now,
                 lastBackupTimeFormatted = DateFormatter.formatDateTime(now),
-                userMessage = "نسخه پشتیبان امن (.ftb) با موفقیت ایجاد شد",
+                userMessage = message,
                 isErrorMessage = false
             )
         }
+    }
+
+    suspend fun generateEncryptedBackup(): ByteArray {
+        val encrypted = createEncryptedBackupBytes()
+        recordBackupCompleted("نسخه پشتیبان امن (.ftb) با موفقیت ایجاد شد")
         return encrypted
     }
 
     suspend fun generatePlainBackupJson(): String {
-        val json = backupManager.createBackupJson()
-        val now = System.currentTimeMillis()
-        settingsRepository.lastBackupTime = now
-        _uiState.update {
-            it.copy(
-                lastBackupTime = now,
-                lastBackupTimeFormatted = DateFormatter.formatDateTime(now),
-                userMessage = "نسخه پشتیبان قابل حمل (JSON) با موفقیت ایجاد شد",
-                isErrorMessage = false
-            )
-        }
+        val json = createPlainBackupJsonRaw()
+        recordBackupCompleted("نسخه پشتیبان قابل حمل (JSON) با موفقیت ایجاد شد")
         return json
     }
 

@@ -17,7 +17,7 @@ object WidgetDataStore {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit().putString(KEY_ITEMS, json).apply()
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("WidgetDataStore", "Failed saving widget items: ${e.javaClass.simpleName}")
         }
     }
 
@@ -29,7 +29,7 @@ object WidgetDataStore {
             val type = object : TypeToken<List<ScannedSmsItem>>() {}.type
             gson.fromJson<List<ScannedSmsItem>>(json, type) ?: emptyList()
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("WidgetDataStore", "Failed loading widget items: ${e.javaClass.simpleName}")
             emptyList()
         }
     }
@@ -52,7 +52,7 @@ object WidgetDataStore {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit().remove(KEY_ITEMS).apply()
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.w("WidgetDataStore", "Failed clearing widget items: ${e.javaClass.simpleName}")
         }
     }
 }

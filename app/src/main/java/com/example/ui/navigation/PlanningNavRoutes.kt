@@ -39,7 +39,7 @@ internal fun NavGraphBuilder.addPlanningRoutes(
         )
         DebtsScreen(
             viewModel = viewModel,
-            onNavigateBack = { navController.popBackStack() }
+            onNavigateBack = { navController.safePopBackStack() }
         )
     }
 
@@ -53,9 +53,9 @@ internal fun NavGraphBuilder.addPlanningRoutes(
         )
         GroupExpensesScreen(
             viewModel = viewModel,
-            onNavigateBack = { navController.popBackStack() },
+            onNavigateBack = { navController.safePopBackStack() },
             onNavigateToAddGroupExpense = {
-                navController.navigate(Screen.AddTransaction.createRoute("EXPENSE", groupExpense = true))
+                navController.navigateSingleTop(Screen.AddTransaction.createRoute("EXPENSE", groupExpense = true))
             }
         )
     }
@@ -70,9 +70,9 @@ internal fun NavGraphBuilder.addPlanningRoutes(
         )
         ChequesScreen(
             viewModel = viewModel,
-            onNavigateBack = { navController.popBackStack() },
-            onNavigateToAdd = { navController.navigate(Screen.AddCheque.createRoute()) },
-            onNavigateToEdit = { chequeId -> navController.navigate(Screen.AddCheque.createRoute(chequeId)) }
+            onNavigateBack = { navController.safePopBackStack() },
+            onNavigateToAdd = { navController.navigateSingleTop(Screen.AddCheque.createRoute()) },
+            onNavigateToEdit = { chequeId -> navController.navigateSingleTop(Screen.AddCheque.createRoute(chequeId)) }
         )
     }
 
@@ -96,7 +96,7 @@ internal fun NavGraphBuilder.addPlanningRoutes(
         )
         AddChequeScreen(
             viewModel = viewModel,
-            onNavigateBack = { navController.popBackStack() }
+            onNavigateBack = { navController.safePopBackStack() }
         )
     }
 
@@ -109,9 +109,9 @@ internal fun NavGraphBuilder.addPlanningRoutes(
         )
         RecurringTransactionsScreen(
             viewModel = viewModel,
-            onNavigateBack = { navController.popBackStack() },
-            onNavigateToAdd = { navController.navigate(Screen.AddRecurring.createRoute()) },
-            onNavigateToEdit = { recurringId -> navController.navigate(Screen.AddRecurring.createRoute(recurringId)) }
+            onNavigateBack = { navController.safePopBackStack() },
+            onNavigateToAdd = { navController.navigateSingleTop(Screen.AddRecurring.createRoute()) },
+            onNavigateToEdit = { recurringId -> navController.navigateSingleTop(Screen.AddRecurring.createRoute(recurringId)) }
         )
     }
 
@@ -136,7 +136,7 @@ internal fun NavGraphBuilder.addPlanningRoutes(
         )
         AddRecurringTransactionScreen(
             viewModel = viewModel,
-            onNavigateBack = { navController.popBackStack() }
+            onNavigateBack = { navController.safePopBackStack() }
         )
     }
 
@@ -150,9 +150,9 @@ internal fun NavGraphBuilder.addPlanningRoutes(
         )
         SavingsGoalsScreen(
             viewModel = viewModel,
-            onNavigateBack = { navController.popBackStack() },
-            onNavigateToAdd = { navController.navigate(Screen.AddSavingsGoal.createRoute()) },
-            onNavigateToEdit = { goalId -> navController.navigate(Screen.AddSavingsGoal.createRoute(goalId)) }
+            onNavigateBack = { navController.safePopBackStack() },
+            onNavigateToAdd = { navController.navigateSingleTop(Screen.AddSavingsGoal.createRoute()) },
+            onNavigateToEdit = { goalId -> navController.navigateSingleTop(Screen.AddSavingsGoal.createRoute(goalId)) }
         )
     }
 
@@ -175,7 +175,7 @@ internal fun NavGraphBuilder.addPlanningRoutes(
         )
         AddSavingsGoalScreen(
             viewModel = viewModel,
-            onNavigateBack = { navController.popBackStack() }
+            onNavigateBack = { navController.safePopBackStack() }
         )
     }
 
@@ -205,12 +205,12 @@ internal fun NavGraphBuilder.addPlanningRoutes(
             recurringViewModel = recurringViewModel,
             chequesViewModel = chequesViewModel,
             savingsGoalsViewModel = savingsGoalsViewModel,
-            onNavigateToAddRecurring = { navController.navigate(Screen.AddRecurring.createRoute()) },
-            onNavigateToEditRecurring = { recurringId -> navController.navigate(Screen.AddRecurring.createRoute(recurringId)) },
-            onNavigateToAddCheque = { navController.navigate(Screen.AddCheque.createRoute()) },
-            onNavigateToEditCheque = { chequeId -> navController.navigate(Screen.AddCheque.createRoute(chequeId)) },
-            onNavigateToAddSavingsGoal = { navController.navigate(Screen.AddSavingsGoal.createRoute()) },
-            onNavigateToEditSavingsGoal = { goalId -> navController.navigate(Screen.AddSavingsGoal.createRoute(goalId)) }
+            onNavigateToAddRecurring = { navController.navigateSingleTop(Screen.AddRecurring.createRoute()) },
+            onNavigateToEditRecurring = { recurringId -> navController.navigateSingleTop(Screen.AddRecurring.createRoute(recurringId)) },
+            onNavigateToAddCheque = { navController.navigateSingleTop(Screen.AddCheque.createRoute()) },
+            onNavigateToEditCheque = { chequeId -> navController.navigateSingleTop(Screen.AddCheque.createRoute(chequeId)) },
+            onNavigateToAddSavingsGoal = { navController.navigateSingleTop(Screen.AddSavingsGoal.createRoute()) },
+            onNavigateToEditSavingsGoal = { goalId -> navController.navigateSingleTop(Screen.AddSavingsGoal.createRoute(goalId)) }
         )
     }
 }

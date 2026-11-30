@@ -10,6 +10,7 @@ import com.example.data.local.entity.ChequeType
 import com.example.data.repository.AccountRepository
 import com.example.data.repository.ChequeRepository
 import com.example.data.repository.TransactionRepository
+import com.example.util.SafeMath.safeSumOf
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -54,8 +55,8 @@ class ChequesViewModel(
     ) { allCheques, accountsList, tab, message ->
         val now = System.currentTimeMillis()
         val pending = allCheques.filter { it.status == ChequeStatus.PENDING }
-        val pendingPayable = pending.filter { it.type == ChequeType.PAYABLE }.sumOf { it.amount }
-        val pendingReceivable = pending.filter { it.type == ChequeType.RECEIVABLE }.sumOf { it.amount }
+        val pendingPayable = pending.filter { it.type == ChequeType.PAYABLE }.safeSumOf { it.amount }
+        val pendingReceivable = pending.filter { it.type == ChequeType.RECEIVABLE }.safeSumOf { it.amount }
         val upcomingDue = pending.count { it.dueDate <= now + (3 * 24 * 60 * 60 * 1000L) }
 
         val filtered = when (tab) {
@@ -86,10 +87,10 @@ class ChequesViewModel(
         _activeTab.value = tab
     }
 
-    private val isClearing = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val isActionGuard = java.util.concurrent.atomic.AtomicBoolean(false)
 
     fun clearChequeWithAccount(cheque: ChequeEntity, accountId: Long) {
-        if (!isClearing.compareAndSet(false, true)) return
+        if (!isActionGuard.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
                 chequeRepository.clearChequeAndRegisterTransaction(cheque.id, accountId, transactionRepository)
@@ -100,12 +101,13 @@ class ChequesViewModel(
             } catch (e: Exception) {
                 _successMessage.value = e.message ?: "خطا در ثبت تراکنش چک"
             } finally {
-                isClearing.set(false)
+                isActionGuard.set(false)
             }
         }
     }
 
     fun updateStatus(cheque: ChequeEntity, status: ChequeStatus) {
+        if (!isActionGuard.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
                 chequeRepository.updateStatus(cheque.id, status)
@@ -118,11 +120,14 @@ class ChequesViewModel(
                 throw e
             } catch (e: Exception) {
                 _successMessage.value = e.message ?: "خطا در تغییر وضعیت چک"
+            } finally {
+                isActionGuard.set(false)
             }
         }
     }
 
     fun delete(cheque: ChequeEntity) {
+        if (!isActionGuard.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
                 chequeRepository.delete(cheque)
@@ -130,11 +135,14 @@ class ChequesViewModel(
                 throw e
             } catch (e: Exception) {
                 _successMessage.value = e.message ?: "خطا در حذف چک"
+            } finally {
+                isActionGuard.set(false)
             }
         }
     }
 
     fun restore(cheque: ChequeEntity) {
+        if (!isActionGuard.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
                 chequeRepository.restore(cheque)
@@ -143,6 +151,8 @@ class ChequesViewModel(
                 throw e
             } catch (e: Exception) {
                 _successMessage.value = e.message ?: "خطا در بازگردانی چک"
+            } finally {
+                isActionGuard.set(false)
             }
         }
     }
